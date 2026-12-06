@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import UserDocument from '../models/UserDocument';
-import { detectDocumentCategory, saveFileToDisk } from '../services/documentService';
+import { detectDocumentCategory, saveFileToDisk, getDocumentBuffer } from '../services/documentService';
+import { convertBufferToWordDocx } from '../services/pdfToWordService';
 import path from 'path';
 import fs from 'fs';
 
@@ -246,6 +247,103 @@ export const updateDocument = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * GET /api/documents/:id/convert-word - Convert an existing vault PDF/Image into Word (.docx)
+ */
+export const convertSavedDocumentToWord = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    const doc = await UserDocument.findOne({ _id: req.params.id, userId });
+
+    if (!doc) {
+      return res.status(404).json({ success: false, message: 'ডকুমেন্ট খুঁজে পাওয়া যায়নি' });
+    }
+
+    const mime = (doc.mimeType || '').toLowerCase();
+    if (!mime.includes('pdf') && !mime.startsWith('image/')) {
+      return res.status(400).json({
+        success: false,
+        message: 'শুধুমাত্র PDF বা ছবির ফাইল Word (.docx)-এ রূপান্তর করা যায়'
+      });
+    }
+
+    const fileBuffer = await getDocumentBuffer(doc);
+    if (!fileBuffer) {
+      return res.status(404).json({ success: false, message: 'মূল ফাইল স্টোরেজে পাওয়া যায়নি' });
+    }
+
+    const result = await convertBufferToWordDocx(
+      fileBuffer,
+      doc.mimeType || 'application/pdf',
+      doc.fileName || `${doc.title}.pdf`,
+      doc.title
+    );
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(result.filename)}"`
+    );
+    return res.send(result.buffer);
+  } catch (error: any) {
+    console.error('[DocumentController] convertSavedDocumentToWord error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Word ফাইলে রূপান্তর করা সম্ভব হয়নি'
+    });
+  }
+};
+
+/**
+ * POST /api/documents/convert-word - Direct PDF/Image base64 upload -> Word (.docx)
+ */
+export const convertUploadedFileToWord = async (req: Request, res: Response) => {
+  try {
+    const { fileName, mimeType, fileData, title } = req.body;
+    if (!fileData) {
+      return res.status(400).json({ success: false, message: 'ফাইল ডেটা প্রয়োজন' });
+    }
+
+    const base64Data = String(fileData).replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(base64Data, 'base64');
+    const effectiveMime = mimeType || 'application/pdf';
+    const effectiveName = fileName || 'document.pdf';
+
+    if (!effectiveMime.toLowerCase().includes('pdf') && !effectiveMime.toLowerCase().startsWith('image/')) {
+      return res.status(400).json({
+        success: false,
+        message: 'অনুগ্রহ করে একটি PDF অথবা ছবির ফাইল দিন'
+      });
+    }
+
+    const result = await convertBufferToWordDocx(
+      buffer,
+      effectiveMime,
+      effectiveName,
+      title
+    );
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(result.filename)}"`
+    );
+    return res.send(result.buffer);
+  } catch (error: any) {
+    console.error('[DocumentController] convertUploadedFileToWord error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Word ফাইলে রূপান্তর ব্যর্থ হয়েছে'
+    });
   }
 };
 

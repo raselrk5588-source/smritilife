@@ -55,6 +55,8 @@ export default function Documents() {
   const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [failedThumbnails, setFailedThumbnails] = useState<Record<string, boolean>>({});
+  const [convertingDocId, setConvertingDocId] = useState<string | null>(null);
+  const [isDirectConverting, setIsDirectConverting] = useState(false);
 
   // Dynamically extract user-defined categories from documents
   const userCategories = Array.from(
@@ -182,6 +184,79 @@ export default function Documents() {
     } catch (err) {
       toast.error('ত্রুটি ঘটেছে');
     }
+  };
+
+  const handleConvertToWord = async (doc: DocumentItem) => {
+    try {
+      setConvertingDocId(doc._id);
+      toast.loading('Word (.docx) ফাইলে রূপান্তর হচ্ছে...', { id: 'wordConvert' });
+      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/documents/${doc._id}/convert-word`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || 'রূপান্তর ব্যর্থ হয়েছে');
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const baseName = (doc.title || doc.fileName || 'document').replace(/\.[^.]+$/, '');
+      a.download = `${baseName}.docx`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success('Word (.docx) ফাইল ডাউনলোড হয়েছে!', { id: 'wordConvert' });
+    } catch (err: any) {
+      toast.error(err?.message || 'Word রূপান্তর করা যায়নি', { id: 'wordConvert' });
+    } finally {
+      setConvertingDocId(null);
+    }
+  };
+
+  const handleQuickPdfToWordUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) {
+      toast.error('ফাইলের সাইজ সর্বোচ্চ ২০ মেগাবাইট হতে পারবে');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      try {
+        setIsDirectConverting(true);
+        toast.loading('PDF থেকে Word (.docx) তৈরি হচ্ছে...', { id: 'directWordConvert' });
+        const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/documents/convert-word`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: file.name,
+            mimeType: file.type || 'application/pdf',
+            fileData: reader.result as string
+          })
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.message || 'রূপান্তর ব্যর্থ হয়েছে');
+        }
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${file.name.replace(/\.[^.]+$/, '')}.docx`;
+        document.body.appendChild(a);
+        a.click();
+        window.URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+        toast.success('Word (.docx) ফাইল প্রস্তুত ও ডাউনলোড হয়েছে!', { id: 'directWordConvert' });
+      } catch (err: any) {
+        toast.error(err?.message || 'Word রূপান্তর ব্যর্থ হয়েছে', { id: 'directWordConvert' });
+      } finally {
+        setIsDirectConverting(false);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleDownload = async (doc: DocumentItem) => {
@@ -344,13 +419,31 @@ export default function Documents() {
             </p>
           </div>
 
-          <button
-            onClick={() => setShowUploadModal(true)}
-            className="self-stretch sm:self-auto bg-white text-[#0A7756] hover:bg-emerald-50 font-bold px-4 py-2 sm:px-5 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span>নতুন ফাইল যোগ করুন</span>
-          </button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+            <label className="bg-emerald-950/35 hover:bg-emerald-950/50 text-white border border-white/25 font-bold px-4 py-2 sm:px-4 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 cursor-pointer">
+              <input
+                type="file"
+                accept=".pdf,image/*"
+                onChange={handleQuickPdfToWordUpload}
+                disabled={isDirectConverting}
+                className="hidden"
+              />
+              {isDirectConverting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>{isDirectConverting ? 'রূপান্তর হচ্ছে...' : 'PDF → Word'}</span>
+            </label>
+
+            <button
+              onClick={() => setShowUploadModal(true)}
+              className="bg-white text-[#0A7756] hover:bg-emerald-50 font-bold px-4 py-2 sm:px-5 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 cursor-pointer"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <span>নতুন ফাইল যোগ করুন</span>
+            </button>
+          </div>
         </div>
 
         {/* Quick Stats Grid (Clean 1-row compact layout on mobile) */}
@@ -598,6 +691,22 @@ export default function Documents() {
                       <Download className="w-3.5 h-3.5 text-slate-600" />
                       <span className="hidden sm:inline">ডাউনলোড</span>
                     </button>
+                    {(doc.mimeType?.includes('pdf') || doc.mimeType?.startsWith('image/')) && (
+                      <button
+                        type="button"
+                        onClick={() => handleConvertToWord(doc)}
+                        disabled={convertingDocId === doc._id}
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white font-bold text-xs transition-all border border-blue-200/70 hover:border-transparent active:scale-95 cursor-pointer disabled:opacity-60"
+                        title="Word (.docx) ফাইলে রূপান্তর করুন"
+                      >
+                        {convertingDocId === doc._id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileText className="w-3.5 h-3.5" />
+                        )}
+                        <span>Word</span>
+                      </button>
+                    )}
                   </div>
 
                   <button
