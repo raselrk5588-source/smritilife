@@ -63,7 +63,19 @@ export const getDhakaMidnight = (date: Date = new Date()): Date => {
  */
 export const looksPeriodRelated = (text: string): boolean => {
   if (!text) return false;
-  return /(?:পিরিয়ড|পিরিয়ড|মাসিক|মেনস্ট্রুয়াল|মেন্স|period|priod|peroid|oeriod|peiod|pariod|menstrual|masik|mashik|menses|cycle\s*day|সাইকেল\s*ডে|সাইকেলের\s*কত\s*দিন|সাইকেলের\s*কয়দিন|cycle\s*tracker|সাইকেল\s*ট্র্যাকার|period\s*cycle|পিরিয়ড\s*সাইকেল)/i.test(text);
+  // Don't treat bicycle/motorcycle or non-cycle shopping items as menstrual cycle
+  if (/(?:বাইসাইকেল|মোটরসাইকেল|রিসাইকেল|bicycle|motorcycle|recycle)/i.test(text)) return false;
+
+  const hasExplicitPeriodWord = /(?:পিরিয়ড|পিরিয়ড|পিরিয়ডস|মাসিক|মেনস্ট্রুয়াল|মেন্স|ওভুলেশন|periods?|priods?|peroid|oeriod|peiod|pariod|pirod|piriod|pyriod|periyod|preiod|pryd|menstrual|masik|mashik|menses|ovulation)/i.test(text);
+  if (hasExplicitPeriodWord) return true;
+
+  // Match "cycle" / "সাইকেল" only when used in health/tracking context (not expense like "সাইকেল মেরামত ৫০০ টাকা")
+  const hasCycleWord = /(?:\bcycle\b|সাইকেল)/i.test(text);
+  const hasExpenseContext = /(?:টাকা|taka|\btk\b|দাম|কিনে|মেরামত|দোকান)/i.test(text);
+  if (hasCycleWord && !hasExpenseContext) {
+    return /(?:দিন|দিনে?র?|তারিখ|শুরু|শেষ|হিসাব|ট্র্যাকার|ট্রেকার|কততম|কত|পরবর্তী|আগামী|রিমাইন্ডার|সেট|আমার|day|days|length|start|tracker|hisab|amar|my|status|next|date|koto|kobe|rakhbo|rakho|ki\s*vabe|kivabe)/i.test(text);
+  }
+  return false;
 };
 
 /**
@@ -116,12 +128,12 @@ export const getPeriodStatus = async (
   userId: string | mongoose.Types.ObjectId
 ): Promise<PeriodComputedStatus> => {
   const doc = await PeriodCycle.findOne({ userId });
-  if (!doc) {
+  if (!doc || !doc.lastPeriodStart) {
     return {
       hasRecord: false,
-      cycleLength: 28,
-      periodDuration: 5,
-      reminderEnabled: true,
+      cycleLength: doc?.cycleLength || 28,
+      periodDuration: doc?.periodDuration || 5,
+      reminderEnabled: doc ? doc.reminderEnabled !== false : true,
       history: []
     };
   }
@@ -211,6 +223,7 @@ export const logPeriodStart = async (
   const startMidnight = getDhakaMidnight(new Date(startDateInput));
   let doc = await PeriodCycle.findOne({ userId });
 
+  // Also fix logPeriodStart check if doc exists without lastPeriodStart yet
   if (!doc) {
     const cLen = options?.cycleLength || 28;
     const pDur = options?.periodDuration || 5;
@@ -288,7 +301,9 @@ export const logPeriodStart = async (
     await doc.save();
   }
 
-  await syncPeriodWhatsAppReminder(userId, doc.nextExpectedDate, doc.reminderEnabled !== false);
+  if (doc.nextExpectedDate) {
+    await syncPeriodWhatsAppReminder(userId, doc.nextExpectedDate, doc.reminderEnabled !== false);
+  }
   return await getPeriodStatus(userId);
 };
 
@@ -299,8 +314,16 @@ export const updatePeriodSettings = async (
   userId: string | mongoose.Types.ObjectId,
   settings: { cycleLength?: number; periodDuration?: number; reminderEnabled?: boolean }
 ): Promise<PeriodComputedStatus> => {
-  const doc = await PeriodCycle.findOne({ userId });
+  let doc = await PeriodCycle.findOne({ userId });
   if (!doc) {
+    doc = new PeriodCycle({
+      userId,
+      cycleLength: (settings.cycleLength && settings.cycleLength >= 18 && settings.cycleLength <= 45) ? settings.cycleLength : 28,
+      periodDuration: (settings.periodDuration && settings.periodDuration >= 2 && settings.periodDuration <= 12) ? settings.periodDuration : 5,
+      reminderEnabled: typeof settings.reminderEnabled === 'boolean' ? settings.reminderEnabled : true,
+      history: []
+    });
+    await doc.save();
     return await getPeriodStatus(userId);
   }
 
@@ -314,12 +337,16 @@ export const updatePeriodSettings = async (
     doc.reminderEnabled = settings.reminderEnabled;
   }
 
-  const nextExp = new Date(getDhakaMidnight(new Date(doc.lastPeriodStart)));
-  nextExp.setUTCDate(nextExp.getUTCDate() + doc.cycleLength);
-  doc.nextExpectedDate = nextExp;
+  if (doc.lastPeriodStart) {
+    const nextExp = new Date(getDhakaMidnight(new Date(doc.lastPeriodStart)));
+    nextExp.setUTCDate(nextExp.getUTCDate() + doc.cycleLength);
+    doc.nextExpectedDate = nextExp;
+    await doc.save();
+    await syncPeriodWhatsAppReminder(userId, doc.nextExpectedDate, doc.reminderEnabled !== false);
+  } else {
+    await doc.save();
+  }
 
-  await doc.save();
-  await syncPeriodWhatsAppReminder(userId, doc.nextExpectedDate, doc.reminderEnabled !== false);
   return await getPeriodStatus(userId);
 };
 
@@ -355,7 +382,9 @@ export const deletePeriodEntry = async (
   doc.nextExpectedDate = nextExp;
 
   await doc.save();
-  await syncPeriodWhatsAppReminder(userId, doc.nextExpectedDate, doc.reminderEnabled !== false);
+  if (doc.nextExpectedDate) {
+    await syncPeriodWhatsAppReminder(userId, doc.nextExpectedDate, doc.reminderEnabled !== false);
+  }
   return await getPeriodStatus(userId);
 };
 
@@ -366,7 +395,7 @@ export const extractDateFromPeriodMessage = (text: string): Date => {
   const today = getDhakaMidnight();
   const clean = bnToEnDigits(text.toLowerCase());
 
-  if (/(?:গতকাল|কালকে|yesterday|gotokal|kalke)/i.test(clean)) {
+  if (/(?:গতকাল|কালকে|কাল|yesterday|gotokal|kalke)/i.test(clean)) {
     const yest = new Date(today);
     yest.setUTCDate(yest.getUTCDate() - 1);
     return yest;
@@ -378,20 +407,47 @@ export const extractDateFromPeriodMessage = (text: string): Date => {
     return d;
   }
 
-  const daysAgoMatch = clean.match(/(\d{1,2})\s*(?:দিন\s*আগে|din\s*age|days?\s*ago)/i);
+  if (/(?:গত\s*সপ্তাহ|last\s*week|১\s*সপ্তাহ\s*আগে|1\s*week\s*ago)/i.test(clean)) {
+    const d = new Date(today);
+    d.setUTCDate(d.getUTCDate() - 7);
+    return d;
+  }
+
+  const daysAgoMatch = clean.match(/(\d{1,2})\s*(?:দিন\s*আগে|দিনে?র\s*আগে|din\s*age|days?\s*ago)/i);
   if (daysAgoMatch) {
     const n = parseInt(daysAgoMatch[1], 10);
-    if (n >= 1 && n <= 40) {
+    if (n >= 1 && n <= 45) {
       const d = new Date(today);
       d.setUTCDate(d.getUTCDate() - n);
       return d;
     }
   }
 
-  // Check explicit day + month (e.g. "10 october", "October ar 14 tarik", "অক্টোবর মাসের ১৪ তারিখ", "৫ নভেম্বর")
+  // Numeric dates: YYYY-MM-DD or DD/MM/YYYY or DD-MM-YYYY
+  const isoMatch = clean.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (isoMatch) {
+    const cand = new Date(Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])));
+    if (!isNaN(cand.getTime())) return cand;
+  }
+  const dmyMatch = clean.match(/(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?/);
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const mo = Number(dmyMatch[2]) - 1;
+    let yr = dmyMatch[3] ? Number(dmyMatch[3]) : today.getUTCFullYear();
+    if (yr < 100) yr += 2000;
+    if (mo >= 0 && mo <= 11 && day >= 1 && day <= 31) {
+      let cand = new Date(Date.UTC(yr, mo, day));
+      if (!dmyMatch[3] && cand.getTime() > today.getTime() + 24 * 60 * 60 * 1000) {
+        cand = new Date(Date.UTC(yr - 1, mo, day));
+      }
+      return cand;
+    }
+  }
+
+  // Check explicit day + month (Unicode-safe boundaries, works for Bengali month names!)
   for (const [mName, mIdx] of Object.entries(bnMonths)) {
     const regex = new RegExp(
-      `(\\d{1,2})(?:st|nd|rd|th|শে|ই|এ)?\\s*(?:তারিখ|তারিখে|tarikh|tarik|tarikhe)?\\s*(?:of\\s*)?${mName}\\b|\\b${mName}(?:ের)?\\s*(?:মাসের|মাসে|maser|mase|mas|month)?\\s*(?:এর|এ|er|ar|e|a|of)?\\s*(\\d{1,2})`,
+      `(?:^|[\\s,\\-।/])(\\d{1,2})(?:st|nd|rd|th|শে|ই|এ)?\\s*(?:তারিখ|তারিখে|tarikh|tarik|tarikhe)?\\s*(?:of\\s*)?${mName}(?:$|[\\s,\\-।/,!?])|(?:^|[\\s,\\-।/])${mName}(?:ের|এর)?\\s*(?:মাসের|মাসে|maser|mase|mas|month)?\\s*(?:এর|এ|er|ar|e|a|of)?\\s*(\\d{1,2})(?:st|nd|rd|th|শে|ই|এ)?(?:$|[\\s,\\-।/,!?])`,
       'i'
     );
     const match = clean.match(regex);
@@ -408,8 +464,8 @@ export const extractDateFromPeriodMessage = (text: string): Date => {
     }
   }
 
-  // Check "5 tarikh" / "৫ তারিখে"
-  const tarikhMatch = clean.match(/(\d{1,2})\s*(?:তারিখ|তারিখে|tarikh|tarik|tarikhe)/i);
+  // Check "5 tarikh" / "৫ তারিখে" / "১০ তারিখ"
+  const tarikhMatch = clean.match(/(\d{1,2})\s*(?:তারিখ|তারিখে|তারিখ\s*থেকে|tarikh|tarik|tarikhe)/i);
   if (tarikhMatch) {
     const dayNum = parseInt(tarikhMatch[1], 10);
     if (dayNum >= 1 && dayNum <= 31) {
@@ -439,10 +495,13 @@ export const formatPeriodStatusWhatsApp = (status: PeriodComputedStatus, isJustL
   if (!status.hasRecord) {
     return (
       `🌸 *পিরিয়ড ও সাইকেল ট্র্যাকার*\n\n` +
-      `আপনার এখনো কোনো পিরিয়ড শুরুর তারিখ সেভ করা নেই।\n\n` +
-      `💡 শুরু করতে লিখুন:\n` +
-      `• *"আজ থেকে পিরিয়ড শুরু"*\n` +
-      `• *"৫ তারিখ পিরিয়ড শুরু হয়েছিল"*`
+      `আপনার এখনো কোনো পিরিয়ড শুরুর তারিখ সেভ করা নেই।` +
+      (status.cycleLength !== 28 ? `\n(আপনার সেট করা সাইকেল দৈর্ঘ্য: *${enToBnDigits(status.cycleLength)} দিন*)` : '') +
+      `\n\n💡 *শুরু করতে লিখুন:*\n` +
+      `• *"আজ থেকে পিরিয়ড শুরু"* বা *"আজ পিরিয়ড হয়েছে"*\n` +
+      `• *"৫ তারিখ পিরিয়ড শুরু হয়েছিল"*\n` +
+      `• *"১৫ নভেম্বর পিরিয়ড শুরু"*\n` +
+      `• সাইকেল পাল্টাতে: *"আমার পিরিয়ড সাইকেল ৩০ দিনের"*`
     );
   }
 
@@ -463,13 +522,15 @@ export const formatPeriodStatusWhatsApp = (status: PeriodComputedStatus, isJustL
     remainingLine = `⏳ *বাকি আছে:* আর *${enToBnDigits(status.daysRemaining || 0)} দিন*`;
   }
 
+  const adviceLine = status.phaseAdviceBn ? `\n✨ *পরামর্শ:* ${status.phaseAdviceBn}` : '';
+
   return (
     `${header}\n\n` +
     `${dayCountLine}\n` +
     `${lastDateLine}\n` +
     `${nextDateLine}\n` +
     `${remainingLine}\n` +
-    `💡 *অবস্থা:* ${status.phaseLabelBn}`
+    `💡 *অবস্থা:* ${status.phaseLabelBn}${adviceLine}`
   );
 };
 
@@ -477,34 +538,13 @@ export const formatPeriodStatusWhatsApp = (status: PeriodComputedStatus, isJustL
  * Handle incoming WhatsApp text if it is related to Period / Menstrual Cycle Tracking
  */
 export const handleWhatsAppPeriodCommand = async (
-  userId: string | mongoose.Types.ObjectId
-, text: string
+  userId: string | mongoose.Types.ObjectId,
+  text: string
 ): Promise<string | null> => {
   if (!looksPeriodRelated(text)) return null;
 
   const clean = text.trim();
   const enDigitsText = bnToEnDigits(clean);
-
-  // 0. How-to / Usage Guide Inquiry
-  const isHowTo = /(?:কি\s*ভাবে|কী\s*ভাবে|kivabe|ki\s*vabe|how\s*to|কী\s*করে|কি\s*করে|ki\s*kore|rules?|নিয়ম|পদ্ধতি|help|সাহায্য|ব্যবহার|use\s*kora|use\s*korbo|rakhbo\s*ki\s*vabe|রাখবো\s*কীভাবে|হিসাব\s*রাখবো|হিসাব\s*রাখব|হিসাব\s*রাখতে|hisab\s*rakhbo|kaj\s*kore|কাজ\s*করে)/i.test(clean);
-  if (isHowTo) {
-    return (
-      `🌸 *পিরিয়ড ও সাইকেল ট্র্যাকার ব্যবহার নির্দেশিকা*\n\n` +
-      `স্মৃতি লাইফে আপনার মাসিক/পিরিয়ড সাইকেলের হিসাব রাখা অত্যন্ত সহজ ও নিরাপদ:\n\n` +
-      `📌 *১. পিরিয়ড শুরুর তারিখ সেভ করতে:*\n` +
-      `যখন পিরিয়ড শুরু হবে, শুধু মেসেজ পাঠাবেন:\n` +
-      `👉 *"আজ থেকে পিরিয়ড শুরু"*\n` +
-      `অথবা পেছনের কোনো তারিখ হলে লিখুন:\n` +
-      `👉 *"১০ তারিখ পিরিয়ড শুরু হয়েছিল"*\n\n` +
-      `📌 *২. আপনার সাইকেল দৈর্ঘ্য সেট করতে:*\n` +
-      `সাধারণত মাসিক সাইকেল ২৮ দিন হয়ে থাকে। আপনার সাইকেল ভিন্ন হলে লিখুন:\n` +
-      `👉 *"আমার পিরিয়ড সাইকেল ৩০ দিনের"*\n\n` +
-      `📌 *৩. বর্তমান সাইকেলের হিসাব ও পরবর্তী ডেট জানতে:*\n` +
-      `যেকোনো সময় শুধু লিখুন:\n` +
-      `👉 *"পিরিয়ডের কত দিন চলছে?"* বা *"পরের পিরিয়ড কবে?"*\n\n` +
-      `🔔 *অটোমেটিক রিমাইন্ডার:* আপনার পরবর্তী মাসিক শুরুর সম্ভাব্য তারিখের ২ দিন আগে স্মৃতি লাইফ আপনাকে প্রস্তুতি ও যত্নের জন্য একটি শান্ত রিমাইন্ডার পাঠিয়ে দেবে! 🌸`
-    );
-  }
 
   // 1. Delete / Reset command
   if (/(?:delete|del|remove|reset|ডিলিট|মুছে|রিসেট)/i.test(clean)) {
@@ -512,42 +552,60 @@ export const handleWhatsAppPeriodCommand = async (
     return `🗑️ আপনার পিরিয়ড ও সাইকেল ট্র্যাকারের তথ্য মুছে ফেলা হয়েছে।`;
   }
 
-  // 2. Cycle length setting command (e.g. "আমার পিরিয়ড সাইকেল ৩০ দিনের", "period cycle 30 days")
-  const cycleSetMatch = enDigitsText.match(/(?:সাইকেল|cycle)\s*(\d{2})\s*(?:দিন|দিনের|days?|din)?/i);
-  if (cycleSetMatch && !/(?:শুরু|হয়েছে|হইছে|started|start)/i.test(clean)) {
+  // 2. Reminder toggle command ("পিরিয়ড রিমাইন্ডার বন্ধ/চালু করো")
+  if (/(?:রিমাইন্ডার|reminder|অ্যালার্ট|alert)/i.test(clean) && /(?:বন্ধ|অফ|off|stop|চালু|অন|on|start|enable|disable)/i.test(clean)) {
+    const enable = /(?:চালু|অন|on|start|enable)/i.test(clean);
+    await updatePeriodSettings(userId, { reminderEnabled: enable });
+    return enable
+      ? `✅ পিরিয়ড সাইকেল রিমাইন্ডার চালু করা হয়েছে! পরবর্তী তারিখের ২ দিন আগে আপনাকে মনে করিয়ে দেওয়া হবে। 🌸`
+      : `🔕 পিরিয়ড সাইকেল রিমাইন্ডার বন্ধ করা হয়েছে।`;
+  }
+
+  // 3. Cycle length setting command (supports both orders: "সাইকেল ৩০ দিন" or "৩০ দিনের সাইকেল" or "cycle length 30")
+  const cycleSetMatch =
+    enDigitsText.match(/(?:সাইকেল|cycle)\s*(?:দৈর্ঘ্য|length)?\s*(?:হলো|হবে|হচ্ছে|is|=|:)?\s*(\d{2})\s*(?:দিন|দিনের|days?|din)?/i) ||
+    enDigitsText.match(/(\d{2})\s*(?:দিন|দিনের|days?|din)\s*(?:এর|er)?\s*(?:সাইকেল|cycle)/i);
+  if (cycleSetMatch && !/(?:শুরু|হয়েছে|হইছে|started|start|ago|আগে)/i.test(clean)) {
     const newLen = parseInt(cycleSetMatch[1], 10);
     if (newLen >= 18 && newLen <= 45) {
       const updated = await updatePeriodSettings(userId, { cycleLength: newLen });
       if (updated.hasRecord) {
         return `✅ আপনার সাইকেল *${enToBnDigits(newLen)} দিন* সেট করা হয়েছে!\n\n` + formatPeriodStatusWhatsApp(updated, false);
       }
-      return `✅ আপনার পিরিয়ড সাইকেল *${enToBnDigits(newLen)} দিন* হিসেবে সেট করা হয়েছে। পিরিয়ড শুরুর তারিখ সেভ করতে লিখুন: *"আজ থেকে পিরিয়ড শুরু"*।`;
+      return `✅ আপনার পিরিয়ড সাইকেল *${enToBnDigits(newLen)} দিন* হিসেবে সেট করা হয়েছে।\nপিরিয়ড শুরুর তারিখ সেভ করতে লিখুন: *"আজ থেকে পিরিয়ড শুরু"*।`;
     }
   }
 
-  // 3. Inquiry / Day count query (e.g. "পিরিয়ডের কত দিন চলছে", "পরের পিরিয়ড কবে", "period kobe", "priod day count")
+  // 4. Period duration setting ("পিরিয়ড থাকে ৫ দিন", "duration 5 days")
+  const durMatch = enDigitsText.match(/(?:থাকে|স্থায়িত্ব|চলে|duration|lasts)\s*(\d{1,2})\s*(?:দিন|দিনের|days?|din)/i);
+  if (durMatch && !/(?:শুরু|started|start|আগে|ago)/i.test(clean)) {
+    const newDur = parseInt(durMatch[1], 10);
+    if (newDur >= 2 && newDur <= 12) {
+      const updated = await updatePeriodSettings(userId, { periodDuration: newDur });
+      return `✅ পিরিয়ড স্থায়িত্বকাল *${enToBnDigits(newDur)} দিন* হিসেবে সেভ করা হয়েছে!` + (updated.hasRecord ? `\n\n` + formatPeriodStatusWhatsApp(updated, false) : '');
+    }
+  }
+
+  // 5. Inquiry / Day count query
   const isQuestion =
     /\?$/.test(clean) ||
-    /(?:কবে|কত\s*দিন|কয়\s*দিন|কততম|দিন\s*চলছে|ডেট\s*কবে|পরের|নেক্সট|বাকি\s*কত|হিসাব|স্ট্যাটাস|ট্রেকার|ট্র্যাকার|kobe|koto\s*din|koy\s*din|koi\s*din|cholche|next|status|count|baki|koto|kokhon)/i.test(clean);
+    /(?:কবে|কত\s*দিন|কয়\s*দিন|কততম|দিন\s*চলছে|ডেট\s*কবে|পরের|নেক্সট|পরবর্তী|বাকি\s*কত|স্ট্যাটাস|ট্রেকার|ট্র্যাকার|আপডেট|kobe|koto\s*din|koy\s*din|koi\s*din|cholche|next|poroborti|status|update|count|baki|koto|kokhon)/i.test(clean);
 
   const hasExplicitDateInMsg =
-    /(?:আজ|আজকে|গতকাল|কালকে|পরশু|তারিখ|তারিখে|দিন\s*আগে|aj|ajke|gotokal|kalke|porshu|yesterday|today|tarikh|tarik|tarikhe|din\s*age|days?\s*ago|জানুয়ারি|জানুয়ারি|ফেব্রুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর|january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sep|sept|october|oct|november|nov|december|dec)/i.test(clean);
+    /(?:আজ|আজকে|আজক|গতকাল|কালকে|কাল|পরশু|তারিখ|তারিখে|দিন\s*আগে|সপ্তাহ\s*আগে|aj|ajk|ajke|ajker|gotokal|kal|kalke|porshu|yesterday|today|tarikh|tarik|tarikhe|din\s*age|days?\s*ago|week\s*ago|\d{1,2}[\/\-]\d{1,2}|জানুয়ারি|জানুয়ারি|ফেব্রুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর|january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sep|sept|october|oct|november|nov|december|dec)/i.test(clean);
 
   const isLogIntent =
-    /(?:শুরু|সুরু|হয়েছিল|হইছিল|হয়েছে|হইছে|হলো|হল|সেভ|লগ|আজ\s*থেকে|কাল\s*থেকে|তারিখ\s*থেকে|started|start|suru|shuru|hoyechilo|hoichilo|hoisilo|hoyesilo|hoyeche|hoise|holo|save|log)/i.test(clean) ||
+    /(?:শুরু|সুরু|হয়েছিল|হইছিল|হয়েছে|হইছে|হলো|হল|সেভ|লগ|রাখো|হিসাব\s*রাখো|আজ\s*থেকে|কাল\s*থেকে|তারিখ\s*থেকে|started|start|suru|shuru|hoyechilo|hoichilo|hoisilo|hoyesilo|hoyeche|hoise|holo|save|log)/i.test(clean) ||
     (hasExplicitDateInMsg && !isQuestion);
 
-  if (isLogIntent && !/(?:কবে\s*(?:শুরু|সুরু)?\s*হবে|কবে\s*হবে|kobe\s*hobe|kobe\s*(?:suru|shuru|start)\s*hobe|next\s*(?:period|priod)\s*kobe)/i.test(clean)) {
+  if (isLogIntent && !/(?:কবে\s*(?:শুরু|সুরু)?\s*হবে|কবে\s*হবে|হবে\s*কবে|kobe\s*hobe|kobe\s*(?:suru|shuru|start)\s*hobe|next\s*(?:period|priod)\s*kobe|পরের\s*(?:পিরিয়ড|মাসিক))/i.test(clean)) {
     const startDate = extractDateFromPeriodMessage(clean);
     const updated = await logPeriodStart(userId, startDate);
     return formatPeriodStatusWhatsApp(updated, true);
   }
 
-  if (isQuestion || looksPeriodRelated(clean)) {
-    const status = await getPeriodStatus(userId);
-    return formatPeriodStatusWhatsApp(status, false);
-  }
-
-  return null;
+  // 6. Default: return status (shows setup instructions if no record yet, or full cycle summary if recorded)
+  const status = await getPeriodStatus(userId);
+  return formatPeriodStatusWhatsApp(status, false);
 };
 

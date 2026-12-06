@@ -846,8 +846,8 @@ export const parseExpenseInput = (text: string, referenceDate: Date = new Date()
     return null;
   }
 
-  // Exclude period / menstrual cycle queries from expense tracking
-  if (/(?:পিরিয়ড|পিরিয়ড|মাসিক|মেনস্ট্রুয়াল|মেন্স|period|priod|peroid|oeriod|peiod|pariod|menstrual|masik|mashik|menses|cycle)/i.test(clean)) {
+  // Exclude period & pregnancy tracker queries from expense tracking
+  if (/(?:পিরিয়ড|পিরিয়ড|মাসিক|মেনস্ট্রুয়াল|মেন্স|period|priod|peroid|oeriod|peiod|pariod|pirod|piriod|menstrual|masik|mashik|menses|cycle|প্রেগন্যান্সি|প্রেগনেন্সি|প্রেগনেন্ট|গর্ভবতী|গর্ভাবস্থা|মাতৃত্ব|ডেলিভারি\s*(?:ডেট|তারিখ)|pregnan\w*|pragann\w*|pragnan\w*|preagnan\w*|pregnen\w*|due\s*date|trimester|baby\s*kick|কিক\s*কাউন্ট)/i.test(clean)) {
     return null;
   }
 

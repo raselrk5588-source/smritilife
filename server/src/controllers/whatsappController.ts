@@ -79,6 +79,7 @@ import {
   ParsedDebtItem
 } from '../services/debtService';
 import { handleWhatsAppPeriodCommand, looksPeriodRelated } from '../services/periodService';
+import { handleWhatsAppPregnancyCommand, looksPregnancyRelated } from '../services/pregnancyService';
 import { detectFeatureGuide } from '../services/featureGuideService';
 import { detectDocumentCategory, saveFileToDisk, uploadBufferToMeta, findMatchingDocument, findMatchingDocumentWithVersion, convertEnglishDigitsToBengali, formatDocumentListMessage, calculateItemDuration, getDocumentBuffer, extractCleanDocumentTitleAndNotes, analyzeDocumentWithAI, isConsumableItem, extractNewDocumentTitle } from '../services/documentService';
 
@@ -2454,8 +2455,9 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // --- STEP 0-SOS: Emergency SOS Trigger & Contact Management ---
-        const isSosTrigger = /^(?:sos|help|বাঁচাও|জরুরি|বিপদে|বিপদ|emergency|আটকে\s*গেছি|অ্যাক্সিডেন্ট|accident)(?:[!\s\?].*)?$/i.test(cleanText) ||
-          /(?:^|\s)(?:বাঁচাও|জরুরি\s*সাহায্য|বিপদে\s*পড়েছি|বিপদে\s*আছি|help\s*me|save\s*me)(?:\s|$|!|\?)/i.test(cleanText);
+        const isSosTrigger = /^(?:sos|বাঁচাও|জরুরি|বিপদে|বিপদ|emergency|আটকে\s*গেছি|অ্যাক্সিডেন্ট|accident)(?:[!\s\?].*)?$/i.test(cleanText) ||
+          /^help(?:\s+me)?[!.\s]*$/i.test(cleanText) ||
+          /(?:^|\s)(?:বাঁচাও|জরুরি\s*সাহায্য|বিপদে\s*পড়েছি|বিপদে\s*আছি|save\s*me)(?:\s|$|!|\?)/i.test(cleanText);
 
         const isSosSafe = /(?:আমি\s*এখন\s*নিরাপদ|আমি\s*ভালো\s*আছি|সব\s*ঠিক\s*আছে|নিরাপদে\s*আছি|i\s*am\s*safe|im\s*safe|cancel\s*sos|sos\s*off)\b/i.test(cleanText);
 
@@ -2691,7 +2693,10 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           /(?:ছবি|ফাইল|কাগজ|ডকুমেন্ট|রশিদ|প্রেসক্রিপশন|রিপোর্ট|রিসিপ্ট|file|doc|document|prescription|report|receipt|pic|image|photo)\s*(?:দাও|পাঠাও|দেখাও|খুঁজো|dao|daw|dehao|dekhaw|pathao|send|show)/i.test(cleanText);
 
         const isNonDocTopic =
-          /(?:টাকা|taka|tk|পাবো|পাব|pabo|দেবো|দিবো|debo|dibo|পাওনা|paona|pauna|pawna|দেনা|dena|ধার|dhar|বাকি|baki|উধার|udhar|খরচ|khoroch|হিসাব|\\bhisab\\b|মোট|mot|total|ওষুধ|ঔষধ|osud|osudh|medicine|রিমাইন্ডার|reminder|অ্যালার্ম|alarm|নামাজ|namaj|সেহরি|sehri|ইফতার|iftar|পিরিয়ড|পিরিয়ড|মাসিক|period|priod|masik|mashik|menstrual|mone\s*(?:korai|koriye|koraia|rekho|rakho|rakhba)|মনে\s*(?:করাই|করিয়ে|রেখো|রাখবেন)|call\s*(?:deya|dite|kora|korba|dio|diow|korte)|কল\s*(?:দেওয়া|দিতে|করতে|দিও)|phone\s*(?:deya|dite)|ফোন\s*(?:দেওয়া|দিতে)|(?:সকাল|দুপুর|বিকাল|রাত|ভোর|sokal|dupur|bikal|rat|vhor)\s*\d{1,2}|somoi|somoy|সময়|সময়ে)/i.test(cleanText);
+          looksPeriodRelated(cleanText) ||
+          looksPregnancyRelated(cleanText) ||
+          !!detectFeatureGuide(cleanText) ||
+          /(?:টাকা|taka|tk|পাবো|পাব|pabo|দেবো|দিবো|debo|dibo|পাওনা|paona|pauna|pawna|দেনা|dena|ধার|dhar|বাকি|baki|উধার|udhar|খরচ|khoroch|হিসাব|\\bhisab\\b|মোট|mot|total|ওষুধ|ঔষধ|osud|osudh|medicine|রিমাইন্ডার|reminder|অ্যালার্ম|alarm|নামাজ|namaj|সেহরি|sehri|ইফতার|iftar|পিরিয়ড|পিরিয়ড|মাসিক|period|priod|peroid|oeriod|peiod|pariod|pirod|piriod|masik|mashik|menstrual|প্রেগন্যান্সি|প্রেগনেন্সি|গর্ভবতী|গর্ভাবস্থা|মাতৃত্ব|ডেলিভারি|প্রসব|কিক|pregnan|pragann|pragnan|baby\s*kick|due\s*date|trimester|mone\s*(?:korai|koriye|koraia|rekho|rakho|rakhba)|মনে\s*(?:করাই|করিয়ে|রেখো|রাখবেন)|call\s*(?:deya|dite|kora|korba|dio|diow|korte)|কল\s*(?:দেওয়া|দিতে|করতে|দিও)|phone\s*(?:deya|dite)|ফোন\s*(?:দেওয়া|দিতে)|(?:সকাল|দুপুর|বিকাল|রাত|ভোর|sokal|dupur|bikal|rat|vhor)\s*\d{1,2}|somoi|somoy|সময়|সময়ে)/i.test(cleanText);
 
         if (userDocsCount > 0 && !isDeleteIntent && !isDocUpdateIntent && (!isNonDocTopic || hasExplicitDocWord) && (hasFetchIntent || isTrackingOrDateQuery || isShortQuery) && (!isReminderOrTaskIntent || isExplicitDocFetch)) {
           const docResult = await findMatchingDocumentWithVersion(user._id.toString(), cleanText);
@@ -3793,7 +3798,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         // If user has not chosen an honorific yet, check if they sent a direct command or just a greeting
         if (!user.honorific && !buttonId) {
-          const isExplicitCommand = /ঘুম|ghum|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|উঠি|uthi|utha|uthe|uthai|তুলে|tule|তুলে দাও|তুলে দিও|ডেকে|deke|ডাকা|dake|ডাকবা|dakba|ডেকে দিও|ডেকে দাও|mnt|min|minute|মিনিট|ঘণ্টা|ghonta|ghanta|মনে|mone|রিমাইন্ডার|reminder|নোট|note|লিস্ট|list|বাজার|মিটিং|meeting|ওষুধ|medicine|উইশ|wish|কার্ড|card|রমজান|romjan|ramadan|সেহরি|সাহরি|sehri|sahari|ইফতার|iftar/i.test(cleanText);
+          const isExplicitCommand = looksPeriodRelated(cleanText) || looksPregnancyRelated(cleanText) || !!detectFeatureGuide(cleanText) || /ঘুম|ghum|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|উঠি|uthi|utha|uthe|uthai|তুলে|tule|তুলে দাও|তুলে দিও|ডেকে|deke|ডাকা|dake|ডাকবা|dakba|ডেকে দিও|ডেকে দাও|mnt|min|minute|মিনিট|ঘণ্টা|ghonta|ghanta|মনে|mone|রিমাইন্ডার|reminder|নোট|note|লিস্ট|list|বাজার|মিটিং|meeting|ওষুধ|medicine|উইশ|wish|কার্ড|card|রমজান|romjan|ramadan|সেহরি|সাহরি|sehri|sahari|ইফতার|iftar|পিরিয়ড|period|priod|মাসিক|প্রেগন্যান্সি|pregnancy|গর্ভবতী|কিক|kick|খরচ|khoroch|ধার|dhar/i.test(cleanText);
 
           if (!isExplicitCommand) {
             const onboardingPrompt = `আসসালামু আলাইকুম! স্মৃতি লাইফে (Smriti Life) আপনাকে স্বাগতম। 🌸\n\nআমি আপনার সার্বক্ষণিক এআই পার্সোনাল অ্যাসিস্ট্যান্ট। আমি আপনাকে কীভাবে সম্বোধন করব? অনুগ্রহ করে নিচের যেকোনো একটি সিলেক্ট করুন বা লিখে জানান:`;
@@ -4271,7 +4276,19 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
-        // --- STEP 2.85: Period & Cycle Day Count Tracker ---
+        // --- STEP 2.85: Pregnancy & Maternity Care Tracker (check before Period so "LMP / শেষ পিরিয়ড দিয়ে প্রেগন্যান্সি" routes cleanly) ---
+        if (looksPregnancyRelated(cleanText)) {
+          const pregnancyReply = await handleWhatsAppPregnancyCommand(user._id, cleanText, user.honorific);
+          if (pregnancyReply) {
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              (isVoiceNote && voiceTranscribedText) ? `🎤 _"${voiceTranscribedText}"_\n\n${pregnancyReply}` : pregnancyReply
+            );
+            return;
+          }
+        }
+
+        // --- STEP 2.86: Period & Cycle Day Count Tracker ---
         if (looksPeriodRelated(cleanText)) {
           const periodReply = await handleWhatsAppPeriodCommand(user._id, cleanText);
           if (periodReply) {

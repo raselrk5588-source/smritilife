@@ -13,8 +13,8 @@ export interface IPeriodCycle extends Document {
   userId: mongoose.Types.ObjectId;
   cycleLength: number;
   periodDuration: number;
-  lastPeriodStart: Date;
-  nextExpectedDate: Date;
+  lastPeriodStart?: Date;
+  nextExpectedDate?: Date;
   reminderEnabled: boolean;
   history: IPeriodHistoryItem[];
   createdAt: Date;
@@ -52,11 +52,11 @@ const PeriodCycleSchema = new Schema<IPeriodCycle>(
     },
     lastPeriodStart: {
       type: Date,
-      required: true
+      required: false
     },
     nextExpectedDate: {
       type: Date,
-      required: true
+      required: false
     },
     reminderEnabled: {
       type: Boolean,

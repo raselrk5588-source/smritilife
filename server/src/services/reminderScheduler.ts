@@ -7,6 +7,9 @@ import { formatTime12Hour } from './aiWhatsAppService';
 import { sendMetaWhatsAppButtons, userReminderState } from '../controllers/whatsappController';
 import { getRamadanTimes, RAMADAN_DUAS } from './ramadanService';
 import { sendMeetingPreReminder, sendMeetingFinalAlert } from './meetingService';
+import Pregnancy from '../models/Pregnancy';
+import { computePregnancyStats } from './pregnancyService';
+import { enToBnDigits } from './expenseService';
 
 export interface ActiveAlarmRinger {
   reminderId: string;
@@ -894,10 +897,62 @@ export const startReminderScheduler = () => {
     }
   };
 
+  // Weekly Pregnancy Care Milestone WhatsApp Alert (fires once per new week at >= 09:00 AM Dhaka time)
+  const checkAndDispatchPregnancyAlerts = async () => {
+    if (mongoose.connection.readyState !== 1) return;
+
+    try {
+      const now = new Date();
+      const dhakaHour = parseInt(
+        now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Dhaka', hour12: false, hour: '2-digit' }),
+        10
+      );
+      if (isNaN(dhakaHour) || dhakaHour < 9 || dhakaHour > 21) return;
+
+      const dhakaDateStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+      const activePregnancies = await Pregnancy.find({
+        status: 'active',
+        weeklyReminderEnabled: true
+      });
+
+      for (const preg of activePregnancies) {
+        if (preg.lastWeeklyAlertDate === dhakaDateStr) continue;
+        const stats = computePregnancyStats(preg);
+        if (preg.lastWeeklyAlertWeek && preg.lastWeeklyAlertWeek >= stats.currentWeek) continue;
+
+        const u = await User.findById(preg.userId);
+        const targetNumber = u?.whatsapp || u?.mobile;
+        if (!u || !targetNumber) continue;
+
+        const m = stats.milestone;
+        const salutation = u.honorific ? ` ${u.honorific}` : '';
+        const alertMsg =
+          `🌸 *শুভ নতুন সপ্তাহ${salutation}!* 🤰\n\n` +
+          `🎉 আপনার সোনামণি (${preg.babyNickname || 'সোনামণি'}) এখন *${enToBnDigits(stats.currentWeek)} সপ্তাহে* পা রাখল!\n\n` +
+          `${m.fruitEmoji} *বাচ্চার আকার:* ${m.sizeComparison} (${m.lengthApprox}, ~${m.weightApprox})\n` +
+          `✨ *বিকাশ:* ${m.babyDevelopment}\n` +
+          `🩺 *মায়ের যত্ন ও পরামর্শ:* ${m.tips}\n\n` +
+          `⏳ সম্ভাব্য ডেলিভারির আর *${enToBnDigits(stats.daysRemaining)} দিন* বাকি। ভালো থাকুন, নিজের যত্ন নিন! 💕`;
+
+        const claimed = await Pregnancy.findOneAndUpdate(
+          { _id: preg._id, lastWeeklyAlertDate: { $ne: dhakaDateStr } },
+          { $set: { lastWeeklyAlertWeek: stats.currentWeek, lastWeeklyAlertDate: dhakaDateStr } }
+        );
+        if (!claimed) continue;
+
+        await sendWhatsAppAlert(targetNumber, alertMsg);
+        console.log(`🤰 [PregnancyScheduler] Sent Week ${stats.currentWeek} milestone update to ${targetNumber}`);
+      }
+    } catch (err) {
+      console.error('[PregnancyScheduler] Error checking weekly pregnancy alerts:', err);
+    }
+  };
+
   // Run on startup
   setTimeout(checkAndDispatchReminders, 2000);
   setTimeout(checkAndSendNightlyFollowUp, 10000);
   setTimeout(checkAndDispatchRamadanAlerts, 3000);
+  setTimeout(checkAndDispatchPregnancyAlerts, 15000);
 
   // Clock-aligned dispatcher: Synchronized strictly to clock boundaries (:00.000, :15.000, :30.000, :45.000)
   // Guarantees that at the exact minute turnover (e.g. 12:00:00), reminders fire immediately with zero second delay!
@@ -916,6 +971,8 @@ export const startReminderScheduler = () => {
 
   // Check nightly follow-up every 2 minutes
   setInterval(checkAndSendNightlyFollowUp, 120000);
+  // Check weekly pregnancy milestones every 15 minutes
+  setInterval(checkAndDispatchPregnancyAlerts, 15 * 60 * 1000);
   // Check active alarm ringers every 5 seconds (for rapid 15s rings)
   setInterval(checkAndFireAlarmRingers, 5000);
 };

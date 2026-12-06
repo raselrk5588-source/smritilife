@@ -146,6 +146,11 @@ export const normalizeDebtAmounts = (text: string): string => {
  * Quick pre-filter: does this text look debt related at all?
  */
 export const looksDebtRelated = (text: string): boolean => {
+  if (!text) return false;
+  // Never hijack Period or Pregnancy tracker messages into Debt tracker
+  if (/(?:পিরিয়ড|পিরিয়ড|মাসিক|মেনস্ট্রুয়াল|period|priod|peroid|oeriod|pirod|piriod|masik|mashik|প্রেগন্যান্সি|প্রেগনেন্সি|প্রেগনেন্ট|গর্ভবতী|গর্ভাবস্থা|মাতৃত্ব|pregnan\w*|pragann\w*|pragnan\w*|preagnan\w*|baby\s*kick|কিক\s*(?:দিয়েছে|দিছে)|ডেলিভারি)/i.test(text)) {
+    return false;
+  }
   const norm = normalizeDebtAmounts(text || '');
   return (
     /(?:পাবো|পাব|পাবে|পেতাম|পাইতাম|দেবো|দিবো|দিতাম|দেনা|পাওনা|ধার|বাকি|উধার|হাওলাত|করজ|ফেরত|শোধ|পরিশোধ|কাছে|ব্যাক|kache|kase|pabo|petam|paitam|debo|dibo|ditam|dhar|dena|baki|udhar|paona|pauna|pawna|ferot|sodh|shodh|porishodh|hawlat|back\s*(?:diche|diyeche|dise|dilo|dilam|disi|দিছে|দিয়েছে|দিলো))/i.test(norm) ||
