@@ -1928,7 +1928,7 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
-                  <ShieldAlert className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                  <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-sm font-bold text-emerald-900">ইউজার প্রাইভেসি সুরক্ষিত</h4>
                     <p className="text-xs sm:text-sm text-emerald-800 mt-0.5 leading-relaxed">
@@ -1987,7 +1987,7 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
-                  <ShieldAlert className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                  <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-sm font-bold text-emerald-900">ইউজার প্রাইভেসি সুরক্ষিত</h4>
                     <p className="text-xs sm:text-sm text-emerald-800 mt-0.5 leading-relaxed">
