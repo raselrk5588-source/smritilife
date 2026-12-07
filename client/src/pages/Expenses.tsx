@@ -14,7 +14,8 @@ import {
   MessageSquare, 
   PieChart,
   Search,
-  ChevronRight
+  ChevronRight,
+  Pencil
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { fetchWithAuth } from '../utils/api';
@@ -101,6 +102,16 @@ export default function Expenses() {
   const [newNotes, setNewNotes] = useState('');
   const [newDate, setNewDate] = useState('');
 
+  // Edit Modal State
+  const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editAmount, setEditAmount] = useState('');
+  const [editCategory, setEditCategory] = useState('food');
+  const [editPaymentMethod, setEditPaymentMethod] = useState('cash');
+  const [editNotes, setEditNotes] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editSubmitting, setEditSubmitting] = useState(false);
+
   const fetchExpenses = async () => {
     try {
       setLoading(true);
@@ -166,6 +177,57 @@ export default function Expenses() {
       toast.error('সমস্যা হয়েছে, পরে চেষ্টা করুন');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const openEditModal = (item: ExpenseItem) => {
+    setEditingExpense(item);
+    setEditTitle(item.title || '');
+    setEditAmount(item.amount?.toString() || '');
+    setEditCategory(item.category || 'other');
+    setEditPaymentMethod(item.paymentMethod || 'cash');
+    setEditNotes(item.notes || '');
+    const formatted = item.date
+      ? new Date(item.date).toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
+      : '';
+    setEditDate(formatted);
+  };
+
+  const handleEditExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingExpense) return;
+    if (!editTitle.trim() || !editAmount || parseFloat(editAmount) <= 0) {
+      toast.error('অনুগ্রহ করে সঠিক খাতের নাম ও টাকার পরিমাণ দিন');
+      return;
+    }
+
+    try {
+      setEditSubmitting(true);
+      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/expenses/${editingExpense._id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: editTitle.trim(),
+          amount: parseFloat(editAmount),
+          category: editCategory,
+          paymentMethod: editPaymentMethod,
+          notes: editNotes.trim(),
+          date: editDate ? new Date(`${editDate}T12:00:00.000+06:00`) : undefined
+        })
+      });
+
+      if (res.ok) {
+        toast.success('খরচের হিসাব আপডেট হয়েছে! ✏️');
+        setEditingExpense(null);
+        fetchExpenses();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.message || 'আপডেট করতে ব্যর্থ হয়েছে');
+      }
+    } catch (err) {
+      toast.error('সমস্যা হয়েছে, পরে চেষ্টা করুন');
+    } finally {
+      setEditSubmitting(false);
     }
   };
 
@@ -603,13 +665,20 @@ export default function Expenses() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <span className="text-sm md:text-base font-black text-slate-900 font-mono">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm md:text-base font-black text-slate-900 font-mono mr-1">
                         ৳{Math.round(item.amount).toLocaleString('en-IN')}
                       </span>
                       <button
+                        onClick={() => openEditModal(item)}
+                        className="text-slate-400 hover:text-[#0A7756] p-1.5 rounded-full hover:bg-emerald-50 transition opacity-80 md:opacity-60 md:group-hover:opacity-100 cursor-pointer"
+                        title="এডিট করুন"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
                         onClick={() => handleDeleteExpense(item._id, item.title)}
-                        className="text-slate-300 hover:text-rose-500 p-1.5 rounded-full hover:bg-rose-50 transition opacity-0 group-hover:opacity-100 cursor-pointer"
+                        className="text-slate-300 hover:text-rose-500 p-1.5 rounded-full hover:bg-rose-50 transition opacity-80 md:opacity-60 md:group-hover:opacity-100 cursor-pointer"
                         title="মুছে ফেলুন"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -747,6 +816,135 @@ export default function Expenses() {
                 >
                   <Check className="w-4 h-4 stroke-[3]" />
                   <span>{submitting ? 'সেভ হচ্ছে...' : 'হিসাব সংরক্ষণ করুন'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Expense Modal */}
+      {editingExpense && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl p-5 shadow-2xl border border-slate-100 relative animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                <Pencil className="w-5 h-5 text-[#0A7756]" />
+                <span>খরচের হিসাব এডিট করুন</span>
+              </h3>
+              <button
+                onClick={() => setEditingExpense(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleEditExpense} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  খরচের বিবরণ বা খাতের নাম *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="যেমন: ওষুধ, রিকশা ভাড়া, মাছ..."
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30 focus:border-[#0A7756]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  টাকার পরিমাণ (৳) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  step="any"
+                  placeholder="যেমন: ৩৫০"
+                  value={editAmount}
+                  onChange={(e) => setEditAmount(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-sm font-bold font-mono focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30 focus:border-[#0A7756]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    ক্যাটাগরি
+                  </label>
+                  <select
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30 cursor-pointer"
+                  >
+                    {Object.entries(CATEGORY_ICONS).map(([key, val]) => (
+                      <option key={key} value={key}>
+                        {val.icon} {val.nameBn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    পেমেন্ট মাধ্যম
+                  </label>
+                  <select
+                    value={editPaymentMethod}
+                    onChange={(e) => setEditPaymentMethod(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30 cursor-pointer"
+                  >
+                    {Object.entries(PAYMENT_METHODS).map(([key, label]) => (
+                      <option key={key} value={key}>{label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  নোট বা অতিরিক্ত তথ্য (ঐচ্ছিক)
+                </label>
+                <input
+                  type="text"
+                  placeholder="অতিরিক্ত বিবরণ..."
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  তারিখ
+                </label>
+                <input
+                  type="date"
+                  value={editDate}
+                  onChange={(e) => setEditDate(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingExpense(null)}
+                  className="w-1/3 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSubmitting}
+                  className="w-2/3 py-2.5 rounded-2xl bg-[#0A7756] hover:bg-[#086146] active:scale-95 text-white font-bold text-xs shadow-md shadow-[#0A7756]/20 transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Check className="w-4 h-4 stroke-[3]" />
+                  <span>{editSubmitting ? 'আপডেট হচ্ছে...' : 'পরিবর্তন সেভ করুন'}</span>
                 </button>
               </div>
             </form>

@@ -141,7 +141,7 @@ router.put('/:id', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id || (req as any).user?._id;
     const { id } = req.params;
-    const { personName, personPhone, dueDate, notes, status } = req.body;
+    const { personName, personPhone, dueDate, notes, status, amount, type } = req.body;
 
     const debt = await Debt.findOne({ _id: id, userId });
     if (!debt) {
@@ -152,6 +152,24 @@ router.put('/:id', async (req: Request, res: Response) => {
     if (personPhone !== undefined) debt.personPhone = personPhone.trim();
     if (dueDate !== undefined) debt.dueDate = dueDate ? new Date(dueDate) : undefined;
     if (notes !== undefined) debt.notes = notes;
+    if (type && ['lent', 'borrowed'].includes(type)) {
+      debt.type = type;
+    }
+    if (amount !== undefined) {
+      const parsedAmount = parseFloat(amount);
+      if (isNaN(parsedAmount) || parsedAmount <= 0) {
+        return res.status(400).json({ success: false, message: 'Valid positive amount is required' });
+      }
+      debt.amount = parsedAmount;
+      if (debt.paidAmount >= debt.amount) {
+        debt.paidAmount = debt.amount;
+        debt.status = 'settled';
+      } else if (debt.paidAmount > 0) {
+        debt.status = 'partial';
+      } else {
+        debt.status = 'pending';
+      }
+    }
     if (status && ['pending', 'partial', 'settled'].includes(status)) {
       debt.status = status;
     }

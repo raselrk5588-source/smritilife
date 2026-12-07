@@ -52,6 +52,11 @@ import {
   deleteAllExpensesForDate,
   buildExpenseDeletedMessage,
   buildExpenseDeleteChoiceMessage,
+  parseExpenseEditIntent,
+  updateExpenseByIndex,
+  updateExpenseByTitle,
+  updateLastExpense,
+  buildExpenseUpdatedMessage,
   buildFilteredExpenseQueryMessage,
   filterExpensesByKeyword,
   enToBnDigits,
@@ -4821,6 +4826,91 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           const isExpContextActive = !!(expContext && expContext.expiresAt > Date.now() && expContext.expenses.length > 0);
           const remListExpiresAt = userReminderListContext.get(user._id.toString()) || 0;
           const isRemListContextActive = remListExpiresAt > Date.now();
+
+          // 2.10A-EDIT: Expense Editing / Updating Handling (by index, item title, or last entry)
+          const parsedExpenseEdit = parseExpenseEditIntent(cleanText);
+          if (
+            parsedExpenseEdit &&
+            !hasExplicitReminder &&
+            !hasExplicitNote &&
+            !hasExplicitContact &&
+            !hasExplicitTodo &&
+            !(parsedExpenseEdit.targetType === 'index' && isRemListContextActive && !isExpContextActive && !hasExplicitExpense)
+          ) {
+            const editUpdates: { title?: string; amount?: number; paymentMethod?: string } = {};
+            if (parsedExpenseEdit.newTitle) editUpdates.title = parsedExpenseEdit.newTitle;
+            if (parsedExpenseEdit.newAmount !== undefined) editUpdates.amount = parsedExpenseEdit.newAmount;
+            if (parsedExpenseEdit.newPaymentMethod) editUpdates.paymentMethod = parsedExpenseEdit.newPaymentMethod;
+
+            let editResult = null;
+            if (parsedExpenseEdit.targetType === 'index' && parsedExpenseEdit.targetIndex !== undefined) {
+              const targetDate = parsedExpenseEdit.targetDate || expContext?.targetDate || new Date();
+              editResult = await updateExpenseByIndex(
+                user._id,
+                targetDate,
+                parsedExpenseEdit.targetIndex,
+                editUpdates,
+                !parsedExpenseEdit.targetDate && isExpContextActive ? expContext?.expenses : undefined
+              );
+            } else if (parsedExpenseEdit.targetType === 'last') {
+              if (parsedExpenseEdit.targetIndex === -1 && isExpContextActive && expContext) {
+                editResult = await updateExpenseByIndex(
+                  user._id,
+                  parsedExpenseEdit.targetDate || expContext.targetDate,
+                  -1,
+                  editUpdates,
+                  !parsedExpenseEdit.targetDate ? expContext.expenses : undefined
+                );
+              } else {
+                editResult = await updateLastExpense(user._id, editUpdates);
+              }
+            } else if (parsedExpenseEdit.targetType === 'title' && parsedExpenseEdit.targetTitle) {
+              editResult = await updateExpenseByTitle(user._id, parsedExpenseEdit.targetTitle, editUpdates, {
+                targetDate: parsedExpenseEdit.targetDate || (isExpContextActive ? expContext?.targetDate : undefined),
+                strictDateOnly: !!parsedExpenseEdit.targetDate,
+                oldAmount: parsedExpenseEdit.oldAmount
+              });
+            }
+
+            if (editResult) {
+              userReminderListContext.delete(user._id.toString());
+              userExpenseContext.set(user._id.toString(), {
+                targetDate: editResult.updatedExpense.date,
+                dateLabelBn: parsedExpenseEdit.dateLabelBn || expContext?.dateLabelBn || 'আজকের',
+                expenses: editResult.dateExpenses.map(e => ({
+                  id: e._id.toString(),
+                  title: e.title,
+                  amount: e.amount
+                })),
+                expiresAt: Date.now() + 15 * 60 * 1000
+              });
+              const reply = buildExpenseUpdatedMessage(editResult, parsedExpenseEdit.dateLabelBn);
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                (isVoiceNote && voiceTranscribedText) ? `🎤 _"${voiceTranscribedText}"_\n\n${reply}` : reply
+              );
+              return;
+            } else if (
+              hasExplicitExpense ||
+              isExpContextActive ||
+              parsedExpenseEdit.targetType === 'index' ||
+              parsedExpenseEdit.targetType === 'last' ||
+              parsedExpenseEdit.newAmount !== undefined
+            ) {
+              const targetLabel =
+                parsedExpenseEdit.targetTitle ||
+                (parsedExpenseEdit.targetIndex === -1
+                  ? 'সর্বশেষ'
+                  : parsedExpenseEdit.targetIndex
+                    ? `${enToBnDigits(parsedExpenseEdit.targetIndex)} নম্বরে`
+                    : 'এই');
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `❌ দুঃখিত, আপনার হিসাব খাতায় "${targetLabel}" কোনো খরচের এন্ট্রি খুঁজে পাওয়া যায়নি।\n\n💡 "আজকের খরচ" বা "সর্বশেষ খরচ" লিখে তালিকা দেখে তারপর এডিট করতে পারেন (যেমন: "১ নম্বরটার দাম ৪০০ করো" অথবা "মাছ ৬০০ টাকা হবে")।`
+              );
+              return;
+            }
+          }
 
           if (hasDeleteVerb && !hasExplicitReminder && !hasExplicitNote && !hasExplicitContact && !hasExplicitTodo) {
             const targetIndex = extractDeleteTargetIndex(cleanText);

@@ -18,7 +18,8 @@ import {
   AlertCircle,
   TrendingDown,
   TrendingUp,
-  Receipt
+  Receipt,
+  Pencil
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { fetchWithAuth } from '../utils/api';
@@ -79,6 +80,16 @@ export default function Debts() {
   const [payAmount, setPayAmount] = useState('');
   const [payNote, setPayNote] = useState('');
   const [paySubmitting, setPaySubmitting] = useState(false);
+
+  // Edit Debt Modal
+  const [editingDebt, setEditingDebt] = useState<IDebt | null>(null);
+  const [editPersonName, setEditPersonName] = useState('');
+  const [editPersonPhone, setEditPersonPhone] = useState('');
+  const [editDebtType, setEditDebtType] = useState<'lent' | 'borrowed'>('lent');
+  const [editAmount, setEditAmount] = useState('');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editSubmitting, setEditSubmitting] = useState(false);
 
   const fetchDebtsData = async () => {
     try {
@@ -191,6 +202,60 @@ export default function Debts() {
       toast.error('নেটওয়ার্ক সমস্যা');
     } finally {
       setPaySubmitting(false);
+    }
+  };
+
+  const openEditModal = (debt: IDebt) => {
+    setEditingDebt(debt);
+    setEditPersonName(debt.personName || '');
+    setEditPersonPhone(debt.personPhone || '');
+    setEditDebtType(debt.type || 'lent');
+    setEditAmount(debt.amount?.toString() || '');
+    setEditDueDate(
+      debt.dueDate
+        ? new Date(debt.dueDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
+        : ''
+    );
+    setEditNotes(debt.notes || '');
+  };
+
+  const handleEditDebt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDebt) return;
+
+    const numAmount = parseFloat(editAmount);
+    if (!editPersonName.trim() || isNaN(numAmount) || numAmount <= 0) {
+      toast.error('সঠিক নাম ও টাকার পরিমাণ লিখুন');
+      return;
+    }
+
+    try {
+      setEditSubmitting(true);
+      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/debts/${editingDebt._id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personName: editPersonName.trim(),
+          personPhone: editPersonPhone.trim(),
+          type: editDebtType,
+          amount: numAmount,
+          dueDate: editDueDate || null,
+          notes: editNotes.trim()
+        })
+      });
+
+      if (res.ok) {
+        toast.success('হিসাব সফলভাবে আপডেট হয়েছে! ✏️');
+        setEditingDebt(null);
+        fetchDebtsData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.message || 'হিসাব আপডেট করা যায়নি');
+      }
+    } catch (err) {
+      toast.error('নেটওয়ার্ক সমস্যা');
+    } finally {
+      setEditSubmitting(false);
     }
   };
 
@@ -581,6 +646,14 @@ export default function Debts() {
                       )}
 
                       <button
+                        onClick={() => openEditModal(debt)}
+                        className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-xl transition cursor-pointer"
+                        title="এডিট করুন"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+
+                      <button
                         onClick={() => handleDeleteDebt(debt._id, debt.personName)}
                         className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition"
                         title="মুছে ফেলুন"
@@ -823,6 +896,127 @@ export default function Debts() {
                   className="px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl shadow-md transition disabled:opacity-50"
                 >
                   {paySubmitting ? 'প্রসেসিং...' : 'জমা সম্পন্ন করুন'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* --- EDIT DEBT MODAL --- */}
+      {editingDebt && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100">
+              <h3 className="font-extrabold text-slate-900 text-lg flex items-center gap-2">
+                <Pencil className="w-5 h-5 text-emerald-600" />
+                ধার / বাকি হিসাব এডিট করুন
+              </h3>
+              <button
+                onClick={() => setEditingDebt(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleEditDebt} className="space-y-3.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditDebtType('lent')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    editDebtType === 'lent'
+                      ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                      : 'bg-white border-slate-200 text-slate-600'
+                  }`}
+                >
+                  আমি পাবো (পাওনা)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditDebtType('borrowed')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    editDebtType === 'borrowed'
+                      ? 'bg-rose-50 border-rose-500 text-rose-700'
+                      : 'bg-white border-slate-200 text-slate-600'
+                  }`}
+                >
+                  আমি দেবো (দেনা)
+                </button>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-600 block mb-1">ব্যক্তির নাম *</label>
+                <input
+                  type="text"
+                  required
+                  value={editPersonName}
+                  onChange={e => setEditPersonName(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-xs font-bold text-slate-600 block mb-1">টাকার পরিমাণ (৳) *</label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    step="any"
+                    value={editAmount}
+                    onChange={e => setEditAmount(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-600 block mb-1">ফোন নম্বর (ঐচ্ছিক)</label>
+                  <input
+                    type="text"
+                    value={editPersonPhone}
+                    onChange={e => setEditPersonPhone(e.target.value)}
+                    placeholder="017..."
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-600 block mb-1">সম্ভাব্য তারিখ (ঐচ্ছিক)</label>
+                <input
+                  type="date"
+                  value={editDueDate}
+                  onChange={e => setEditDueDate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-600 block mb-1">নোট / বিবরণ (ঐচ্ছিক)</label>
+                <input
+                  type="text"
+                  value={editNotes}
+                  onChange={e => setEditNotes(e.target.value)}
+                  placeholder="কারণ বা মন্তব্য..."
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingDebt(null)}
+                  className="px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSubmitting}
+                  className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-md transition disabled:opacity-50 cursor-pointer"
+                >
+                  {editSubmitting ? 'আপডেট হচ্ছে...' : 'পরিবর্তন সেভ করুন'}
                 </button>
               </div>
             </form>

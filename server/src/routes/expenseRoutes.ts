@@ -1,6 +1,6 @@
 import express, { Request, Response } from 'express';
 import Expense from '../models/Expense';
-import { recordExpense, getExpenseSummary, detectExpenseCategory } from '../services/expenseService';
+import { recordExpense, getExpenseSummary, detectExpenseCategory, getExpenseCategoryById } from '../services/expenseService';
 
 const router = express.Router();
 
@@ -58,7 +58,7 @@ router.post('/', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Title and amount are required' });
     }
 
-    const cat = category ? { id: category, nameBn: detectExpenseCategory(category).nameBn } : detectExpenseCategory(title);
+    const cat = category ? getExpenseCategoryById(category, title) : detectExpenseCategory(title);
 
     const expense = await Expense.create({
       userId,
@@ -84,11 +84,24 @@ router.put('/:id', async (req: Request, res: Response) => {
     const { title, amount, category, paymentMethod, date, notes } = req.body;
 
     const updateData: any = {};
-    if (title !== undefined) updateData.title = title;
-    if (amount !== undefined) updateData.amount = parseFloat(amount);
+    if (title !== undefined) {
+      const trimmedTitle = String(title).trim();
+      if (!trimmedTitle) {
+        return res.status(400).json({ success: false, message: 'Title cannot be empty' });
+      }
+      updateData.title = trimmedTitle;
+    }
+    if (amount !== undefined) {
+      const parsedAmount = parseFloat(amount);
+      if (isNaN(parsedAmount) || parsedAmount <= 0) {
+        return res.status(400).json({ success: false, message: 'Valid positive amount is required' });
+      }
+      updateData.amount = parsedAmount;
+    }
     if (category !== undefined) {
-      updateData.category = category;
-      updateData.categoryBn = detectExpenseCategory(category).nameBn;
+      const resolvedCat = getExpenseCategoryById(category, typeof title === 'string' ? title : '');
+      updateData.category = resolvedCat.id;
+      updateData.categoryBn = resolvedCat.nameBn;
     }
     if (paymentMethod !== undefined) updateData.paymentMethod = paymentMethod;
     if (date !== undefined) updateData.date = new Date(date);

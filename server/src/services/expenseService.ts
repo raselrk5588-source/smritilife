@@ -137,6 +137,24 @@ export const detectExpenseCategory = (text: string): { id: string; nameBn: strin
 };
 
 /**
+ * Resolve category info by exact ID first, then fall back to keyword detection.
+ */
+export const getExpenseCategoryById = (
+  categoryId: string,
+  fallbackText: string = ''
+): { id: string; nameBn: string; icon: string } => {
+  const normalized = (categoryId || '').trim().toLowerCase();
+  const byId = EXPENSE_CATEGORIES.find(c => c.id === normalized);
+  if (byId) {
+    return { id: byId.id, nameBn: byId.nameBn, icon: byId.icon };
+  }
+  if (normalized === 'other') {
+    return { id: 'other', nameBn: 'অন্যান্য', icon: '📌' };
+  }
+  return detectExpenseCategory(`${categoryId} ${fallbackText}`.trim());
+};
+
+/**
  * Detect Payment Method from text
  */
 export const detectPaymentMethod = (text: string): string => {
@@ -1618,6 +1636,604 @@ export const buildExpenseDeleteChoiceMessage = (
          `• "১ নম্বরটা ডিলিট করো"\n` +
          `• "শেষেরটা ডিলিট করো"\n` +
          `• অথবা খরচের নাম লিখুন (যেমন: "${firstTitle} ডিলিট করো")`;
+};
+
+// ================= EXPENSE EDITING / UPDATING =================
+
+export interface ParsedExpenseEdit {
+  targetType: 'index' | 'title' | 'last';
+  targetIndex?: number; // 1-based, or -1 for last
+  targetTitle?: string;
+  targetDate?: Date;
+  dateLabelBn?: string;
+  oldAmount?: number;
+  newTitle?: string;
+  newAmount?: number;
+  newPaymentMethod?: string;
+  newDate?: Date;
+}
+
+const EDIT_FILLER_REGEX = /(?:আজকের?|আজকে?|আজ|ajker?|ajke?|গতকালকের?|গতকালের?|গতকাল|কালকের?|gotokalker|gotokaler|gotokal|খরচের|খরচটা|খরচটি|খরচ|খরচা|khoroch|khoroc|khoros|khoroa|cost|costs|expense|expenses|হিসাব|hisab|ব্যয়|ব্যয়|লিস্ট|list|এর\s*নাম|নামটা|নামটি|নাম|টাইটেল|title|দামটা|দামটি|দাম|টাকার|টাকাটা|টাকা|পরিমাণ|takar|takay|taka|tk|৳|টা|টি|গুলো|এডিট|আপডেট|সংশোধন|পরিবর্তন|বদলে|বদলাও|বদল|পাল্টে|পাল্টাও|পাল্ট|ঠিক|চেঞ্জ|রিনেম|ভুল\s*(?:হয়েছে|হইছে|হয়েছে|ছিল)|এটা|ওটা|সেটা|করে\s*দাও|করে\s*দিন|করে|করো|করুন|কর|দাও|দিন|দেও|হবে|হয়ে\s*যাবে|লিখো|লেখো|দাওতো|(?<=^|\s)(?:না|নয়|নয়|edit|update|change|modify|correct|fix|rename|replace|bodle|bodlao|palte|paltao|thik|vul|bhul|hoise|hoyeche|hoyece|chilo|kore|koro|korun|kor|dao|daw|din|deo|hobe|na|noy|not|to|from|theke|er|ar|ta|ti)(?=$|\s))/gi;
+
+const cleanEditFragment = (raw: string): string => {
+  return raw
+    .replace(/[০-৯0-9]+(?:\.[০-৯0-9]+)?\s*(?:টাকার?|টাকায়|টাকায়|takar|takay|taka|tk|৳)?/gi, ' ')
+    .replace(EDIT_FILLER_REGEX, ' ')
+    .replace(/^(?:এর|র|কে|তে|য়ে|য়|এ)\s+/gi, '')
+    .replace(/\s+(?:এর|র|টা|টি)$/gi, '')
+    .replace(/["'“”‘’:,।!?]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
+const stripTitleSuffixVariants = (term: string): string[] => {
+  const cleaned = term.trim();
+  if (!cleaned) return [];
+  const variants = new Set<string>([cleaned]);
+
+  const strippedPossessive = cleaned
+    .replace(/(?:েরটা|েরটি|ের|গুলোর|দের|'s)$/i, '')
+    .trim();
+  if (strippedPossessive.length >= 2) variants.add(strippedPossessive);
+
+  const strippedAar = cleaned.replace(/ার$/i, 'া').trim();
+  if (strippedAar.length >= 2 && strippedAar !== cleaned) variants.add(strippedAar);
+
+  const strippedTa = cleaned.replace(/(?:টা|টি)$/i, '').trim();
+  if (strippedTa.length >= 2) variants.add(strippedTa);
+
+  for (const v of Array.from(variants)) {
+    const bn = toBanglaExpenseTitle(v);
+    if (bn && bn.length >= 2) variants.add(bn);
+  }
+  return Array.from(variants);
+};
+
+const extractEditTargetIndex = (text: string): number | undefined => {
+  const normalized = bnToEnDigits(text.toLowerCase());
+  if (/(?:^|[\s,])(?:শেষ(?:ের)?(?:টার?|টির?|এর)?|সর্বশেষ(?:টার?|টির?|এর)?|লাস্ট(?:ের)?(?:টার?|টির?|এর)?|last(?:\s+(?:one|item|expense|entry))?|shesh(?:er)?(?:\s*(?:ta|tar|er))?)(?=$|[\s,।!?:]|এর)/i.test(normalized)) {
+    return -1;
+  }
+
+  const numMatch = normalized.match(/(?:^|[\s,])(\d+)\s*(?:নং|নম্বর(?:টার?|টির?|এর|টা|টি)?|নাম্বার(?:টার?|টির?|এর|টা|টি)?|no\.?|number|num|nd|rd|th|st)(?=$|[\s,।!?:]|এর)/i);
+  if (numMatch) {
+    const idx = parseInt(numMatch[1], 10);
+    if (idx >= 1 && idx <= 200) return idx;
+  }
+
+  const bnWordNums: Record<string, number> = {
+    'এক': 1, 'প্রথম': 1, 'দুই': 2, 'দ্বিতীয়': 2, 'দ্বিতীয়': 2,
+    'তিন': 3, 'তৃতীয়': 3, 'তৃতীয়': 3, 'চার': 4, 'চতুর্থ': 4,
+    'পাঁচ': 5, 'পঞ্চম': 5, 'ছয়': 6, 'ছয়': 6, 'সাত': 7, 'আট': 8, 'নয়': 9, 'নয়': 9, 'দশ': 10,
+    'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5
+  };
+  const wordRegex = new RegExp(`(?:^|[\\s,])(${Object.keys(bnWordNums).join('|')})\\s*(?:নং|নম্বর|নাম্বার|number|no\\.?)(?:টার?|টির?|টা|টি|এর)?(?=$|[\\s,।!?:])`, 'i');
+  const wMatch = text.match(wordRegex);
+  if (wMatch) {
+    return bnWordNums[wMatch[1].toLowerCase()];
+  }
+  return undefined;
+};
+
+const extractPaymentUpdateFromEdit = (text: string): string | undefined => {
+  const lower = text.toLowerCase();
+  const explicitTarget = lower.match(/(?:বদল(?:ে)?|পরিবর্তে|জায়গায়|থেকে|->|to|করে|করো|দাও)\s*(বিকাশ|bkash|নগদ|nagad|কার্ড|card|ব্যাংক|bank|ক্যাশ|cash)(?:ে|এ|য়|য়)?/i);
+  if (explicitTarget) {
+    return detectPaymentMethod(explicitTarget[1]);
+  }
+  if (/(?:পেমেন্ট|মাধ্যম|payment|method|বিকাশ(?:ে)?|bkash|নগদ(?:ে)?|nagad|কার্ড(?:ে)?|card|ব্যাংক(?:ে)?|bank|cash|ক্যাশ)/i.test(lower)) {
+    const hasPayVerb = /(?:পেমেন্ট|payment|method|মাধ্যম|(?:বিকাশ|bkash|নগদ|nagad|কার্ড|card|ব্যাংক|bank|cash|ক্যাশ)\s*(?:এ|য়|য়|করে|করো|দাও|হবে|koro|dao|hobe))/i.test(lower);
+    if (hasPayVerb) {
+      return detectPaymentMethod(lower);
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Parse natural-language WhatsApp Expense Edit requests (Bangla, Banglish & English).
+ */
+export const parseExpenseEditIntent = (
+  rawText: string,
+  referenceDate: Date = new Date()
+): ParsedExpenseEdit | null => {
+  const trimmed = (rawText || '').trim();
+  if (trimmed.length < 3) return null;
+
+  const hasExplicitExpense = /(?:খরচ|খরচের|খরচা|khoroch|khoroc|khoros|cost|expense|হিসাব|hisab|hishab|টাকা|টাকার|দাম|নাম)/i.test(trimmed);
+
+  // Guard against other domains
+  if (/(?:রিমাইন্ডার|reminder|অ্যালার্ম|alarm|সেহরি|সাহরি|কন্ট্যাক্ট|contact|টু-ডু|todo|চেকলিস্ট|checklist|পিরিয়ড|পিরিয়ড|period|প্রেগন্যান্সি|pregnancy|গর্ভ|মিটিং|meeting|ধার|বাকি|পাওনা|দেনা|dhar|baki|pabo|debo|pdf|word|docx)/i.test(trimmed)) {
+    if (!/(?:খরচ|খরচের|খরচা|khoroch|khoroc|expense)/i.test(trimmed)) {
+      return null;
+    }
+  }
+
+  // Delete without replacement/edit words should go to deletion handler
+  const hasDeleteWord = /(?:ডিলিট|মুছে|মুছ|বাদ|ফেলে|ফেলো|সরাই|সরিয়ে|বাতিল|delete|dlt|del|remove|muche|felo|bad|cancel)/i.test(trimmed);
+  const hasReplacementCue = /(?:পরিবর্তে|বদলে|জায়গায়|থেকে|এডিট|আপডেট|সংশোধন|পরিবর্তন|রিনেম|নাম\s*বদল|ভুল|edit|update|change|rename|replace|correct|fix|bodle|palte)/i.test(trimmed);
+  if (hasDeleteWord && !hasReplacementCue) {
+    return null;
+  }
+
+  const enDigitsText = bnToEnDigits(trimmed);
+
+  // Check if message carries an edit/correction signal
+  const hasEditVerb = /(?:এডিট|আপডেট|সংশোধন|পরিবর্তন|বদলে|বদলাও|বদল|পাল্টে|পাল্টাও|পাল্ট|ঠিক\s*(?:করে|করো|কর)|চেঞ্জ|রিনেম|নাম\s*(?:বদল|চেঞ্জ|পরিবর্তন|হবে|কর)|দাম\s*(?:বদল|চেঞ্জ|পরিবর্তন|হবে|কর)|ের\s*(?:দাম|টাকা|পরিমাণ)|দামটা|টাকাটা|(?<=^|\s)দাম\s+.*(?:করো|করে|দাও|হবে|লিখো|koro|dao|hobe)|ভুল\s*(?:হয়েছে|হইছে|হয়েছে|ছিল)|edit|update|change|modify|correct|fix|rename|replace|bodl(?:e|ao)|palt(?:e|ao)|thik\s*kor|vul\s*(?:hoise|hoyeche|hoyece|chilo)|bhul\s*(?:hoise|hoyeche|chilo))/i.test(trimmed);
+
+  const amountCorrectionMatch = enDigitsText.match(
+    /(\d+(?:\.\d+)?)\s*(?:টাকা|টাকার|taka|tk|৳)?\s*(?:না|নয়|নয়|হবে\s*না|ছিল\s*না|এর\s*বদলে|বদলে|এর\s*পরিবর্তে|পরিবর্তে|এর\s*জায়গায়|জায়গায়|থেকে|theke|na|noy|not|instead\s*of|->|to)\s*(?:হবে\s*)?(\d+(?:\.\d+)?)\s*(?:টাকা|taka|tk|৳)?/i
+  );
+
+  const hasTitleReplacementCue = /(?:এর\s*(?:নাম|টাইটেল|title|বদলে|পরিবর্তে|জায়গায়)|নাম\s*(?:হবে|করো|করে\s*দাও)|(?:^|\s)(?:নাম|title|rename|replace)\s+|(?:বদলে|পরিবর্তে|জায়গায়|instead\s*of|->)\s+)/i.test(trimmed);
+
+  const targetIndex = extractEditTargetIndex(trimmed);
+  const hasIndexedAction = targetIndex !== undefined && /(?:করো|করে\s*দাও|করে\s*দিন|দাও|দিন|হবে|koro|kore\s*dao|dao|hobe|edit|update|change|rename|fix|নাম|দাম|টাকা)/i.test(trimmed);
+
+  const hasPaymentUpdateCue = Boolean(extractPaymentUpdateFromEdit(trimmed)) && (!/\d/.test(enDigitsText) || targetIndex !== undefined);
+
+  if (!hasEditVerb && !amountCorrectionMatch && !hasTitleReplacementCue && !hasIndexedAction && !hasPaymentUpdateCue) {
+    return null;
+  }
+
+  // Extract optional date reference (e.g. "গতকালের ১ নম্বরটা...")
+  const dateInfo = parseExpenseDate(trimmed, referenceDate);
+  const workingText = (dateInfo?.cleanedText || trimmed).trim() || trimmed;
+  const workingEn = bnToEnDigits(workingText);
+
+  const newPaymentMethod = extractPaymentUpdateFromEdit(workingText);
+
+  // Extract numbers for oldAmount / newAmount
+  let oldAmount: number | undefined;
+  let newAmount: number | undefined;
+
+  if (amountCorrectionMatch) {
+    oldAmount = parseFloat(amountCorrectionMatch[1]);
+    newAmount = parseFloat(amountCorrectionMatch[2]);
+  } else {
+    // Strip index token first so "1 number" doesn't get mistaken for amount 1
+    const withoutIndex = workingEn.replace(
+      /(?:^|[\s,])\d+\s*(?:নং|নম্বর(?:টার?|টির?|এর|টা|টি)?|নাম্বার(?:টার?|টির?|এর|টা|টি)?|no\.?|number|num|nd|rd|th|st)(?=$|[\s,।!?:]|এর)/gi,
+      ' '
+    );
+    const numMatches = Array.from(withoutIndex.matchAll(/(\d+(?:\.\d+)?)/g));
+    if (numMatches.length === 1) {
+      newAmount = parseFloat(numMatches[0][1]);
+    } else if (numMatches.length >= 2) {
+      // e.g. "মাছ ৭০০ এর দাম ৬০০ করো" or "350 -> 300"
+      oldAmount = parseFloat(numMatches[0][1]);
+      newAmount = parseFloat(numMatches[numMatches.length - 1][1]);
+    }
+  }
+
+  // 1) Indexed target ("১ নম্বরটার দাম ৪০০ করো", "শেষেরটার নাম চা করো", "২ নম্বর রিকশা ভাড়া ১৬০ দাও")
+  if (targetIndex !== undefined) {
+    // Strip index phrase from workingText
+    let rest = workingText
+      .replace(/(?:^|[\s,])(?:শেষ(?:ের)?(?:টার?|টির?|এর)?|সর্বশেষ(?:টার?|টির?|এর)?|লাস্ট(?:ের)?(?:টার?|টির?|এর)?|last(?:\s+(?:one|item|expense|entry))?|shesh(?:er)?(?:\s*(?:ta|tar|er))?)(?:এর)?(?=$|[\s,।!?:])/gi, ' ')
+      .replace(/(?:^|[\s,])[০-৯0-9]+\s*(?:নং|নম্বর(?:টার?|টির?|এর|টা|টি)?|নাম্বার(?:টার?|টির?|এর|টা|টি)?|no\.?|number|num|nd|rd|th|st)(?:এর)?(?=$|[\s,।!?:])/gi, ' ')
+      .replace(/(?:^|[\s,])(?:এক|প্রথম|দুই|দ্বিতীয়|দ্বিতীয়|তিন|তৃতীয়|তৃতীয়|চার|চতুর্থ|পাঁচ|পঞ্চম|ছয়|ছয়|সাত|আট|নয়|নয়|দশ|first|second|third|fourth|fifth)\s*(?:নং|নম্বর|নাম্বার|number|no\.?)(?:টার?|টির?|টা|টি|এর)?(?=$|[\s,।!?:])/gi, ' ')
+      .trim();
+
+    let newTitle: string | undefined;
+    // Check explicit "নাম ..." clause first
+    const nameClause = rest.match(/(?:এর\s*)?(?:নাম|টাইটেল|title)\s*(?:টা|টি)?\s*(?:বদলে|পাল্টে|পরিবর্তে|চেঞ্জ\s*করে|আপডেট\s*করে|লিখে|লিখো|হবে|=|:)?\s*(.+)$/i);
+    if (nameClause) {
+      const candidate = cleanEditFragment(nameClause[1]);
+      if (candidate.length >= 2) newTitle = candidate;
+    } else if (!newPaymentMethod) {
+      // Check if remaining words carry a real title (e.g. "২ নম্বরটা রিকশা ভাড়া ১৬০ করো")
+      const candidate = cleanEditFragment(rest);
+      if (candidate.length >= 2) newTitle = candidate;
+    }
+
+    if (newAmount !== undefined || newTitle || newPaymentMethod) {
+      return {
+        targetType: targetIndex === -1 ? 'last' : 'index',
+        targetIndex,
+        targetDate: dateInfo?.dayDate?.date,
+        dateLabelBn: dateInfo?.dayDate?.dateLabelBn,
+        oldAmount,
+        newTitle,
+        newAmount,
+        newPaymentMethod
+      };
+    }
+  }
+
+  // Strip leading generic edit commands so "edit medecin cost to ওষুধ" / "ভুল হয়েছে ৩০০ হবে" parses cleanly
+  const leadStripped = workingText
+    .replace(/^(?:দয়া\s*করে|অনুগ্রহ\s*করে|প্লিজ|please|pls|sorry|সরি|আচ্ছা|ভাই|দোস্ত)?\s*(?:ভুল\s*(?:হয়েছে|হইছে|হয়েছে|ছিল)|vul\s*(?:hoise|hoyeche|chilo)|bhul\s*(?:hoise|hoyeche|chilo)|এডিট\s*(?:করো|করুন|করে\s*দাও)?|আপডেট\s*(?:করো|করুন|করে\s*দাও)?|সংশোধন\s*(?:করো|করুন)?|চেঞ্জ\s*(?:করো|করে\s*দাও)?|রিনেম\s*(?:করো|করে\s*দাও)?|edit|update|change|rename|correct|fix)\s*/i, '')
+    .trim();
+
+  // 2) Title Rename / Title Replacement ("medecin cost এর নাম ওষুধ করো", "medecin cost এর বদলে ওষুধ দাও", "medecin cost -> ওষুধ")
+  const titleRenamePatterns: RegExp[] = [
+    /^(.+?)\s+(?:এর\s*)?(?:নাম|টাইটেল|title)\s*(?:টা|টি)?\s*(?:বদলে|পাল্টে|পরিবর্তে|চেঞ্জ\s*করে|আপডেট\s*করে|করে|থেকে|হবে|=|:)?\s*(.+)$/i,
+    /^(.+?)\s+(?:এর\s*(?:বদলে|পরিবর্তে|জায়গায়)|instead\s+of)\s+(.+)$/i,
+    /^(.+?)\s*(?:->|=>)\s*(.+)$/i,
+    /^(?:change|rename|replace|update|edit)\s+(.+?)\s+(?:to|with|as|into)\s+(.+)$/i
+  ];
+
+  for (const pat of titleRenamePatterns) {
+    const match = (pat.source.startsWith('^(?:change') ? workingText : leadStripped).match(pat);
+    if (match) {
+      const leftClean = cleanEditFragment(match[1]);
+      const rightClean = cleanEditFragment(match[2]);
+      // Guard: if rightClean is empty (e.g. "সিএনজি ভাড়া ৩৫০ এর বদলে ৩০০ করো" where right side is just number)
+      if (leftClean.length >= 2 && rightClean.length >= 2 && !newPaymentMethod) {
+        return {
+          targetType: 'title',
+          targetTitle: leftClean,
+          targetDate: dateInfo?.dayDate?.date,
+          dateLabelBn: dateInfo?.dayDate?.dateLabelBn,
+          oldAmount,
+          newTitle: rightClean,
+          newAmount,
+          newPaymentMethod
+        };
+      } else if (leftClean.length >= 2 && (newAmount !== undefined || newPaymentMethod)) {
+        return {
+          targetType: 'title',
+          targetTitle: leftClean,
+          targetDate: dateInfo?.dayDate?.date,
+          dateLabelBn: dateInfo?.dayDate?.dateLabelBn,
+          oldAmount,
+          newAmount,
+          newPaymentMethod
+        };
+      }
+    }
+  }
+
+  // Non-numeric "X না Y হবে" title replacement (e.g. "আলু না পটল হবে")
+  if (!amountCorrectionMatch && newAmount === undefined) {
+    const naTitleMatch = leadStripped.match(/^(.+?)\s+(?:না|নয়|নয়|na|noy)\s+(.+?)\s*(?:হবে|করো|করে\s*দাও|দাও|লিখো|hobe|koro|dao)?$/i);
+    if (naTitleMatch) {
+      const leftClean = cleanEditFragment(naTitleMatch[1]);
+      const rightClean = cleanEditFragment(naTitleMatch[2]);
+      if (leftClean.length >= 2 && rightClean.length >= 2) {
+        return {
+          targetType: 'title',
+          targetTitle: leftClean,
+          targetDate: dateInfo?.dayDate?.date,
+          dateLabelBn: dateInfo?.dayDate?.dateLabelBn,
+          newTitle: rightClean
+        };
+      }
+    }
+  }
+
+  // 3) Generic "last / ভুল হয়েছে" correction with no item title ("ভুল হয়েছে ৩০০ টাকা হবে", "এটা ৪০০ টাকা করো", "দাম ৫০০ হবে")
+  const rawSubject = newPaymentMethod
+    ? leadStripped.replace(/(?:বিকাশ(?:ে)?|নগদ(?:ে)?|কার্ড(?:ে)?|ব্যাংক(?:ে)?|ক্যাশ|পেমেন্ট|মাধ্যম|\b(?:bkash|nagad|card|bank|cash|payment|method)\b)/gi, ' ')
+    : leadStripped;
+  const cleanedSubject = cleanEditFragment(rawSubject);
+  const isGenericPronounOrLast = cleanedSubject.length < 2 || /^(?:এটা|ওটা|সেটা|আগেরটা|শেষেরটা|this|it|that|eta|ota)$/i.test(cleanedSubject);
+  if (isGenericPronounOrLast && (newAmount !== undefined || newPaymentMethod)) {
+    return {
+      targetType: 'last',
+      targetDate: dateInfo?.dayDate?.date,
+      dateLabelBn: dateInfo?.dayDate?.dateLabelBn,
+      oldAmount,
+      newAmount,
+      newPaymentMethod
+    };
+  }
+
+  // 4) Title + Amount/Payment update ("মাছ ৭০০ না ৬০০ হবে", "মাছের দাম ৬০০ টাকা করো", "riksha vara 180 kore daw")
+  if (cleanedSubject.length >= 2 && (newAmount !== undefined || newPaymentMethod)) {
+    return {
+      targetType: 'title',
+      targetTitle: cleanedSubject,
+      targetDate: dateInfo?.dayDate?.date,
+      dateLabelBn: dateInfo?.dayDate?.dateLabelBn,
+      oldAmount,
+      newAmount,
+      newPaymentMethod
+    };
+  }
+
+  // Also avoid triggering unused variable lint on hasExplicitExpense
+  if (!hasExplicitExpense) return null;
+  return null;
+};
+
+const simpleLevenshtein = (a: string, b: string): number => {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+};
+
+const pickBestExpenseMatch = (
+  candidates: IExpense[],
+  titleQuery: string,
+  oldAmount?: number
+): IExpense | null => {
+  if (!candidates.length) return null;
+  const variants = stripTitleSuffixVariants(titleQuery).map(v => v.toLowerCase());
+  const genericStopwords = new Set(['cost', 'bill', 'expense', 'kharch', 'khoroch', 'taka', 'খরচ', 'টাকা', 'বিল']);
+  const tokens = variants
+    .flatMap(v => v.split(/\s+/))
+    .map(t => t.trim())
+    .filter(t => t.length >= 2 && !genericStopwords.has(t));
+
+  let bestItem: IExpense | null = null;
+  let bestScore = 0;
+
+  for (const item of candidates) {
+    const itemTitleLower = (item.title || '').toLowerCase();
+    const itemBnLower = (toBanglaExpenseTitle(item.title) || item.title || '').toLowerCase();
+    let score = 0;
+
+    for (const v of variants) {
+      if (itemTitleLower === v || itemBnLower === v) {
+        score = Math.max(score, 100);
+      } else if (itemTitleLower.includes(v) || itemBnLower.includes(v)) {
+        score = Math.max(score, 75);
+      } else if (v.includes(itemTitleLower) && itemTitleLower.length >= 3) {
+        score = Math.max(score, 65);
+      }
+    }
+
+    // Token / typo fuzzy fallback (e.g., "medicine cost" vs "medecin cost")
+    if (score === 0 && tokens.length > 0) {
+      const itemTokens = `${itemTitleLower} ${itemBnLower}`.split(/\s+/).filter(t => t.length >= 2);
+      for (const qTok of tokens) {
+        for (const iTok of itemTokens) {
+          if (iTok === qTok) {
+            score = Math.max(score, 55);
+          } else if (qTok.length >= 4 && iTok.length >= 4 && simpleLevenshtein(qTok, iTok) <= 2) {
+            score = Math.max(score, 45);
+          }
+        }
+      }
+    }
+
+    if (score > 0 && oldAmount !== undefined && Math.abs(item.amount - oldAmount) < 0.01) {
+      score += 30;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestItem = item;
+    }
+  }
+
+  return bestScore >= 45 ? bestItem : null;
+};
+
+export interface ExpenseUpdateFields {
+  title?: string;
+  amount?: number;
+  category?: string;
+  paymentMethod?: string;
+  date?: Date;
+  notes?: string;
+}
+
+export interface ExpenseUpdateResult {
+  previousExpense: { title: string; amount: number; categoryBn: string; paymentMethod: string; date: Date };
+  updatedExpense: IExpense;
+  dateTotal: number;
+  monthTotal: number;
+  dateExpenses: IExpense[];
+}
+
+/**
+ * Update an expense by MongoDB ID and return updated day/month totals.
+ */
+export const updateExpenseById = async (
+  userId: string | mongoose.Types.ObjectId,
+  expenseId: string,
+  updates: ExpenseUpdateFields
+): Promise<ExpenseUpdateResult | null> => {
+  const existing = await Expense.findOne({ _id: expenseId, userId });
+  if (!existing) return null;
+
+  const previousExpense = {
+    title: existing.title,
+    amount: existing.amount,
+    categoryBn: existing.categoryBn,
+    paymentMethod: existing.paymentMethod,
+    date: existing.date
+  };
+
+  if (updates.title && updates.title.trim()) {
+    existing.title = updates.title.trim();
+    if (!updates.category) {
+      const detected = detectExpenseCategory(existing.title);
+      if (detected.id !== 'other') {
+        existing.category = detected.id;
+        existing.categoryBn = detected.nameBn;
+      }
+    }
+  }
+  if (updates.amount !== undefined && !isNaN(updates.amount) && updates.amount > 0) {
+    existing.amount = updates.amount;
+  }
+  if (updates.category) {
+    const resolved = getExpenseCategoryById(updates.category, existing.title);
+    existing.category = resolved.id;
+    existing.categoryBn = resolved.nameBn;
+  }
+  if (updates.paymentMethod) {
+    existing.paymentMethod = updates.paymentMethod;
+  }
+  if (updates.date) {
+    existing.date = updates.date;
+  }
+  if (updates.notes !== undefined) {
+    existing.notes = updates.notes;
+  }
+
+  await existing.save();
+  const updatedSummary = await getExpenseSummaryForDate(userId, existing.date);
+
+  return {
+    previousExpense,
+    updatedExpense: existing,
+    dateTotal: updatedSummary.dateTotal,
+    monthTotal: updatedSummary.monthTotal,
+    dateExpenses: updatedSummary.dateExpenses
+  };
+};
+
+/**
+ * Update Expense by 1-based list index (either from active context IDs or targetDate list).
+ */
+export const updateExpenseByIndex = async (
+  userId: string | mongoose.Types.ObjectId,
+  targetDate: Date = new Date(),
+  index: number,
+  updates: ExpenseUpdateFields,
+  contextExpenses?: Array<{ id: string; title: string; amount: number }>
+): Promise<ExpenseUpdateResult | null> => {
+  if (contextExpenses && contextExpenses.length > 0) {
+    const resolvedIdx = index === -1 ? contextExpenses.length - 1 : index - 1;
+    if (resolvedIdx >= 0 && resolvedIdx < contextExpenses.length) {
+      return updateExpenseById(userId, contextExpenses[resolvedIdx].id, updates);
+    }
+  }
+
+  const dhakaDateStr = targetDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+  const startOfDay = new Date(`${dhakaDateStr}T00:00:00.000+06:00`);
+  const endOfDay = new Date(`${dhakaDateStr}T23:59:59.999+06:00`);
+
+  const dateExpenses = await Expense.find({
+    userId,
+    date: { $gte: startOfDay, $lte: endOfDay }
+  }).sort({ date: -1 });
+
+  if (dateExpenses.length === 0) return null;
+
+  let targetExpense: IExpense | null = null;
+  if (index === -1) {
+    targetExpense = dateExpenses[dateExpenses.length - 1];
+  } else if (index >= 1 && index <= dateExpenses.length) {
+    targetExpense = dateExpenses[index - 1];
+  }
+
+  if (!targetExpense) return null;
+  return updateExpenseById(userId, targetExpense._id.toString(), updates);
+};
+
+/**
+ * Update Expense by Title / Keyword (searches target date / active list first, then recent expenses).
+ */
+export const updateExpenseByTitle = async (
+  userId: string | mongoose.Types.ObjectId,
+  titleQuery: string,
+  updates: ExpenseUpdateFields,
+  options?: {
+    targetDate?: Date;
+    strictDateOnly?: boolean;
+    oldAmount?: number;
+  }
+): Promise<ExpenseUpdateResult | null> => {
+  if (options?.targetDate) {
+    const dhakaDateStr = options.targetDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+    const startOfDay = new Date(`${dhakaDateStr}T00:00:00.000+06:00`);
+    const endOfDay = new Date(`${dhakaDateStr}T23:59:59.999+06:00`);
+
+    const dateCandidates = await Expense.find({
+      userId,
+      date: { $gte: startOfDay, $lte: endOfDay }
+    }).sort({ createdAt: -1 });
+
+    const matchedInDate = pickBestExpenseMatch(dateCandidates, titleQuery, options.oldAmount);
+    if (matchedInDate) {
+      return updateExpenseById(userId, matchedInDate._id.toString(), updates);
+    }
+    if (options.strictDateOnly) return null;
+  }
+
+  const recentCandidates = await Expense.find({ userId })
+    .sort({ date: -1, createdAt: -1 })
+    .limit(120);
+
+  const matchedRecent = pickBestExpenseMatch(recentCandidates, titleQuery, options?.oldAmount);
+  if (!matchedRecent) return null;
+
+  return updateExpenseById(userId, matchedRecent._id.toString(), updates);
+};
+
+/**
+ * Update Latest Logged Expense for User
+ */
+export const updateLastExpense = async (
+  userId: string | mongoose.Types.ObjectId,
+  updates: ExpenseUpdateFields
+): Promise<ExpenseUpdateResult | null> => {
+  const last = await Expense.findOne({ userId }).sort({ createdAt: -1 });
+  if (!last) return null;
+  return updateExpenseById(userId, last._id.toString(), updates);
+};
+
+/**
+ * Format Response Message for Expense Update
+ */
+export const buildExpenseUpdatedMessage = (
+  result: ExpenseUpdateResult,
+  dateLabelBn?: string
+): string => {
+  const { previousExpense, updatedExpense, dateTotal, monthTotal } = result;
+  const cat = getExpenseCategoryById(updatedExpense.category, updatedExpense.title);
+  const oldTitleDisplay = toBanglaExpenseTitle(previousExpense.title) || previousExpense.title;
+  const newTitleDisplay = toBanglaExpenseTitle(updatedExpense.title) || updatedExpense.title;
+
+  const dhakaLabel =
+    dateLabelBn ||
+    updatedExpense.date.toLocaleDateString('bn-BD', {
+      day: 'numeric',
+      month: 'short',
+      timeZone: 'Asia/Dhaka'
+    });
+  const dayHeader = dhakaLabel.includes('আজ') ? 'আজকের' : dhakaLabel;
+
+  const paymentLabels: Record<string, string> = {
+    cash: 'নগদ (Cash)',
+    bkash: 'বিকাশ (bKash)',
+    nagad: 'নগদ (Nagad)',
+    card: 'কার্ড (Card)',
+    bank: 'ব্যাংক (Bank)',
+    other: 'অন্যান্য'
+  };
+
+  const changes: string[] = [];
+  if (previousExpense.title !== updatedExpense.title) {
+    changes.push(`📝 নাম: ~${oldTitleDisplay}~ → *${newTitleDisplay}*`);
+  } else {
+    changes.push(`📝 খাত: ${cat.icon} *${newTitleDisplay}*`);
+  }
+
+  if (previousExpense.amount !== updatedExpense.amount) {
+    changes.push(`💰 পরিমাণ: ~${formatTaka(previousExpense.amount)}~ → *${formatTaka(updatedExpense.amount)}*`);
+  } else {
+    changes.push(`💰 পরিমাণ: *${formatTaka(updatedExpense.amount)}*`);
+  }
+
+  if (previousExpense.paymentMethod !== updatedExpense.paymentMethod) {
+    changes.push(
+      `💳 মাধ্যম: ${paymentLabels[previousExpense.paymentMethod] || previousExpense.paymentMethod} → *${paymentLabels[updatedExpense.paymentMethod] || updatedExpense.paymentMethod}*`
+    );
+  }
+
+  return `✏️ *হিসাব খাতার এন্ট্রি সফলভাবে আপডেট হয়েছে!*\n\n` +
+         `${changes.join('\n')}\n` +
+         `📂 ক্যাটাগরি: ${cat.icon} ${updatedExpense.categoryBn}\n\n` +
+         `📊 *${dayHeader} নতুন মোট খরচ:* ${formatTaka(dateTotal)}\n` +
+         `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}`;
 };
 
 
