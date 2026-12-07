@@ -41,23 +41,37 @@ export const getProfile = async (req: Request, res: Response) => {
 
 export const updateProfile = async (req: Request, res: Response) => {
   try {
-    const updateData = { ...req.body };
+    const updateData: Record<string, any> = { ...req.body };
+    delete updateData._id;
+    delete updateData.role;
+    delete updateData.password;
+    delete updateData.isSubscribed;
+    delete updateData.trialStartDate;
+    delete updateData.trialEndDate;
+    delete updateData.isTrialUsed;
+
+    const existing = await User.findById(req.user?.id);
+    if (!existing) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
     if (updateData.name) {
       updateData.name = String(updateData.name).trim();
     }
+
+    let whatsappChanged = false;
     if (updateData.whatsapp) {
       const wClean = normalizeMobile(String(updateData.whatsapp));
+      whatsappChanged = existing.whatsapp !== wClean;
       updateData.whatsapp = wClean;
 
-      const existingUser = await User.findById(req.user?.id);
-      if (existingUser && !existingUser.mobile) {
+      if (!existing.mobile) {
         updateData.mobile = wClean;
       }
     }
 
     // If user has not subscribed and has never used trial, automatically activate 3-day trial on profile completion!
-    const existing = await User.findById(req.user?.id);
-    if (existing && !existing.isSubscribed && !existing.isTrialUsed && !existing.trialEndDate) {
+    if (!existing.isSubscribed && !existing.isTrialUsed && !existing.trialEndDate && (updateData.name || updateData.whatsapp)) {
       updateData.trialStartDate = new Date();
       updateData.trialEndDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
       updateData.isTrialUsed = true;
@@ -69,18 +83,18 @@ export const updateProfile = async (req: Request, res: Response) => {
       updateData,
       { new: true, runValidators: true }
     );
-    
+
     if (!updatedUser) {
       return res.status(404).json({ message: 'User not found' });
     }
 
     const access = checkUserAccess(updatedUser);
 
-    // If whatsapp is set, send a greeting message so the conversation thread starts
-    if (updatedUser.whatsapp) {
+    // Only send WhatsApp greeting when WhatsApp number is newly added or changed
+    if (whatsappChanged && updatedUser.whatsapp) {
       sendLoginWelcomeMessage(updatedUser.whatsapp, updatedUser.name).catch(e => console.error(e));
     }
-    
+
     res.json({
       ...updatedUser.toObject(),
       access

@@ -19,6 +19,7 @@ export default function Profile() {
   const [showUnsubscribeConfirm, setShowUnsubscribeConfirm] = useState(false);
   
   const [profilePic, setProfilePic] = useState<string | null>(null);
+  const [uploadingPic, setUploadingPic] = useState(false);
   const [stats, setStats] = useState({ notes: 0, reminders: 0, specialDates: 0 });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -30,12 +31,14 @@ export default function Profile() {
     const savedMobile = localStorage.getItem('userMobile');
     const savedWhatsapp = localStorage.getItem('whatsappNumber');
     const savedHonorific = localStorage.getItem('userHonorific');
-    
+    const savedPic = localStorage.getItem('userProfilePic');
+
     if (savedName) setName(savedName);
     if (savedEmail) setEmail(savedEmail);
     if (savedMobile) setMobile(savedMobile);
     if (savedWhatsapp) setWhatsapp(savedWhatsapp);
     if (savedHonorific) setHonorific(savedHonorific);
+    if (savedPic) setProfilePic(savedPic);
 
     // Then try to fetch from real DB
     fetchWithAuth(`${import.meta.env.VITE_API_URL}/users/profile`)
@@ -62,8 +65,15 @@ export default function Profile() {
           localStorage.setItem('userHonorific', data.honorific);
         }
         if (data.username) setUsername(data.username);
-        if (data.profilePic) setProfilePic(data.profilePic);
+        if (data.profilePic) {
+          setProfilePic(data.profilePic);
+          localStorage.setItem('userProfilePic', data.profilePic);
+        } else {
+          setProfilePic(null);
+          localStorage.removeItem('userProfilePic');
+        }
         if (data.stats) setStats(data.stats);
+        window.dispatchEvent(new Event('userProfileUpdated'));
       })
       .catch(err => console.error('Error fetching profile:', err));
   }, []);
@@ -88,12 +98,17 @@ export default function Profile() {
         body: JSON.stringify(payload)
       });
       if (res.ok) {
+        const updated = await res.json().catch(() => ({}));
         localStorage.setItem('userName', name);
         localStorage.setItem('userEmail', email);
         localStorage.setItem('userMobile', mobile);
         localStorage.setItem('whatsappNumber', whatsapp);
         if (honorific) localStorage.setItem('userHonorific', honorific);
-        
+        if (updated.profilePic || profilePic) {
+          localStorage.setItem('userProfilePic', updated.profilePic || profilePic || '');
+        }
+        window.dispatchEvent(new Event('userProfileUpdated'));
+
         toast.success(t('প্রোফাইল আপডেট হয়েছে!', 'Profile updated!'));
         setIsEditProfile(false);
       } else {
@@ -104,15 +119,78 @@ export default function Profile() {
     }
   };
 
-  const handleImageUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
+  const compressImageToDataUrl = (file: File, maxSize = 400, quality = 0.84): Promise<string> => {
+    return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onloadend = () => {
-        setProfilePic(reader.result as string);
-        toast.success(t('প্রোফাইল ছবি নির্বাচন করা হয়েছে! সেভ বাটনে ক্লিক করুন।', 'Profile picture selected! Click save.'));
+      reader.onerror = () => reject(new Error('Failed to read image file'));
+      reader.onload = () => {
+        const rawDataUrl = reader.result as string;
+        const img = new Image();
+        img.onerror = () => resolve(rawDataUrl);
+        img.onload = () => {
+          let { width, height } = img;
+          if (width > maxSize || height > maxSize) {
+            if (width > height) {
+              height = Math.round((height * maxSize) / width);
+              width = maxSize;
+            } else {
+              width = Math.round((width * maxSize) / height);
+              height = maxSize;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawDataUrl);
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.src = rawDataUrl;
       };
       reader.readAsDataURL(file);
+    });
+  };
+
+  const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const previousPic = profilePic;
+    try {
+      setUploadingPic(true);
+      const compressedDataUrl = await compressImageToDataUrl(file);
+      setProfilePic(compressedDataUrl);
+
+      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/users/profile`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profilePic: compressedDataUrl })
+      });
+
+      if (res.ok) {
+        const updated = await res.json().catch(() => ({}));
+        const finalPic = updated.profilePic || compressedDataUrl;
+        setProfilePic(finalPic);
+        localStorage.setItem('userProfilePic', finalPic);
+        window.dispatchEvent(new Event('userProfileUpdated'));
+        toast.success(t('প্রোফাইল ছবি সেভ হয়েছে! 📸', 'Profile picture saved!'));
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setProfilePic(previousPic);
+        toast.error(err.message || t('ছবি সেভ করতে সমস্যা হয়েছে', 'Failed to save image'));
+      }
+    } catch (err) {
+      setProfilePic(previousPic);
+      toast.error(t('সার্ভারের সাথে কানেক্ট করা যাচ্ছে না', 'Failed to upload image'));
+    } finally {
+      setUploadingPic(false);
     }
   };
   
@@ -149,11 +227,16 @@ export default function Profile() {
             />
             <button 
               type="button"
+              disabled={uploadingPic}
               onClick={() => fileInputRef.current?.click()} 
-              className="absolute bottom-0 right-0 bg-emerald-500 hover:bg-emerald-400 text-white p-2 rounded-full border-2 border-slate-900 shadow-md transition-transform hover:scale-110 active:scale-95 cursor-pointer border-none"
+              className="absolute bottom-0 right-0 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-white p-2 rounded-full border-2 border-slate-900 shadow-md transition-transform hover:scale-110 active:scale-95 cursor-pointer border-none"
               title={t('ছবি পরিবর্তন করুন', 'Change Photo')}
             >
-              <Camera className="w-3.5 h-3.5 stroke-[2.5]" />
+              {uploadingPic ? (
+                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <Camera className="w-3.5 h-3.5 stroke-[2.5]" />
+              )}
             </button>
           </div>
 
@@ -487,6 +570,7 @@ export default function Profile() {
               </button>
               <button onClick={() => {
                 localStorage.removeItem('isAuthenticated');
+                localStorage.removeItem('userProfilePic');
                 toast.success(t('আপনি সফলভাবে লগআউট হয়েছেন', 'You have been logged out successfully'));
                 setTimeout(() => { window.location.href = '/'; }, 1500);
               }} className="flex-1 py-3 bg-red-500 hover:bg-red-600 text-white font-bold rounded-xl shadow-sm shadow-red-500/30 transition">

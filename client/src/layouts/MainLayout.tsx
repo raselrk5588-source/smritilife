@@ -6,6 +6,7 @@ import WakeUpAlarmModal from '../components/WakeUpAlarmModal';
 import SOSModal from '../components/SOSModal';
 import { Toaster } from 'react-hot-toast';
 import { useSettings } from '../contexts/SettingsContext';
+import { fetchWithAuth } from '../utils/api';
 
 export default function MainLayout() {
   const { t } = useSettings();
@@ -13,7 +14,8 @@ export default function MainLayout() {
   const navigate = useNavigate();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSosOpen, setIsSosOpen] = useState(false);
-  const userName = localStorage.getItem('userName') || "রিয়াদ";
+  const [userName, setUserName] = useState(() => localStorage.getItem('userName') || 'রিয়াদ');
+  const [userProfilePic, setUserProfilePic] = useState<string | null>(() => localStorage.getItem('userProfilePic'));
   const isMainTab = ['/app', '/app/', '/app/notes', '/app/reminders', '/app/wishes', '/app/ramadan', '/app/documents', '/app/fcommerce'].includes(location.pathname);
 
   const isAuth = localStorage.getItem('isAuthenticated') === 'true';
@@ -30,6 +32,41 @@ export default function MainLayout() {
     // Ensure default natural 100% font size on mobile and desktop
     document.documentElement.style.fontSize = '';
   }, [navigate, isAuth, isSub, isTrialValid]);
+
+  useEffect(() => {
+    const syncUserHeader = () => {
+      setUserName(localStorage.getItem('userName') || 'রিয়াদ');
+      setUserProfilePic(localStorage.getItem('userProfilePic'));
+    };
+
+    window.addEventListener('userProfileUpdated', syncUserHeader);
+    window.addEventListener('storage', syncUserHeader);
+
+    if (isAuth) {
+      fetchWithAuth(`${import.meta.env.VITE_API_URL}/users/profile`)
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (!data) return;
+          if (data.name) {
+            setUserName(data.name);
+            localStorage.setItem('userName', data.name);
+          }
+          if (data.profilePic) {
+            setUserProfilePic(data.profilePic);
+            localStorage.setItem('userProfilePic', data.profilePic);
+          } else {
+            setUserProfilePic(null);
+            localStorage.removeItem('userProfilePic');
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('userProfileUpdated', syncUserHeader);
+      window.removeEventListener('storage', syncUserHeader);
+    };
+  }, [isAuth]);
 
   const getTrialRemainingText = () => {
     if (!trialEndDateStr) return '';
@@ -140,8 +177,12 @@ export default function MainLayout() {
               className="flex items-center space-x-1.5 pl-1 pr-2.5 py-1 bg-slate-50 hover:bg-slate-100/90 transition-all rounded-full border border-slate-200/80 shadow-2xs group shrink-0"
               title={userName}
             >
-              <div className="w-6 h-6 bg-gradient-to-tr from-[#0A7756] to-emerald-500 text-white rounded-full flex items-center justify-center font-bold text-[11px] shadow-xs ring-1 ring-white">
-                {(userName || 'User').charAt(0).toUpperCase()}
+              <div className="w-6 h-6 bg-gradient-to-tr from-[#0A7756] to-emerald-500 text-white rounded-full overflow-hidden flex items-center justify-center font-bold text-[11px] shadow-xs ring-1 ring-white shrink-0">
+                {userProfilePic ? (
+                  <img src={userProfilePic} alt={userName} className="w-full h-full object-cover" />
+                ) : (
+                  (userName || 'User').charAt(0).toUpperCase()
+                )}
               </div>
               <span className="text-xs font-semibold text-slate-700 group-hover:text-[#0A7756] max-w-[90px] truncate inline-block">
                 {userName || 'প্রোফাইল'}
@@ -200,14 +241,14 @@ export default function MainLayout() {
               </button>
               <div 
                 onClick={() => navigate('/app/profile')} 
-                className="w-8 h-8 bg-slate-200 rounded-full overflow-hidden border border-slate-200 shadow-xs cursor-pointer active:scale-95 transition"
+                className="w-8 h-8 bg-gradient-to-tr from-[#0A7756] to-emerald-500 text-white rounded-full overflow-hidden border border-slate-200 shadow-xs cursor-pointer active:scale-95 transition flex items-center justify-center font-bold text-xs shrink-0"
                 title={t('প্রোফাইল', 'Profile')}
               >
-                <img 
-                  src={`https://ui-avatars.com/api/?name=${userName}&background=0a7756&color=fff`} 
-                  alt="Profile" 
-                  className="w-full h-full object-cover" 
-                />
+                {userProfilePic ? (
+                  <img src={userProfilePic} alt={userName} className="w-full h-full object-cover" />
+                ) : (
+                  (userName || 'U').charAt(0).toUpperCase()
+                )}
               </div>
             </div>
           </header>
