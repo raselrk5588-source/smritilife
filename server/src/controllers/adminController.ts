@@ -25,10 +25,38 @@ import jwt from 'jsonwebtoken';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'smriti_secret_key_2026';
 
+export const protectAdmin = async (req: Request, res: Response, next: Function) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+    if (!token) {
+      return res.status(401).json({ success: false, message: 'Admin authorization required' });
+    }
+
+    const decoded = jwt.verify(token, JWT_SECRET) as { id?: string; role?: string };
+    if (!decoded?.id || decoded.role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'Forbidden: Admin access required' });
+    }
+
+    const admin = await Admin.findById(decoded.id).select('_id email');
+    if (!admin) {
+      return res.status(401).json({ success: false, message: 'Admin account not found' });
+    }
+
+    (req as any).admin = admin;
+    next();
+  } catch (error) {
+    return res.status(401).json({ success: false, message: 'Invalid or expired admin token' });
+  }
+};
+
 export const setupAdmin = async (req: Request, res: Response) => {
   try {
+    const existingCount = await Admin.countDocuments();
+    if (existingCount > 0) {
+      return res.status(403).json({ success: false, message: 'Admin already configured' });
+    }
     const { email, password } = req.body;
-    await Admin.deleteMany({ email });
     await Admin.create({ email, password });
     res.json({ success: true, message: 'Admin created successfully' });
   } catch (error: any) {
@@ -289,42 +317,94 @@ export const deleteTemplate = async (req: Request, res: Response) => {
   }
 };
 
-// --- Reminders Management ---
+// --- Reminders Management (Privacy-Protected Anonymous Aggregates Only) ---
 export const getAllReminders = async (req: Request, res: Response) => {
   try {
-    const reminders = await Reminder.find().populate('userId', 'name mobile email').sort({ createdAt: -1 });
-    res.json({ success: true, reminders });
+    const [total, byStatusAgg, byCategoryAgg] = await Promise.all([
+      Reminder.countDocuments(),
+      Reminder.aggregate([
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ]),
+      Reminder.aggregate([
+        { $group: { _id: { $ifNull: ['$category', 'general'] }, count: { $sum: 1 } } }
+      ])
+    ]);
+
+    const byStatus: Record<string, number> = {};
+    for (const row of byStatusAgg) {
+      byStatus[row._id || 'Unknown'] = row.count;
+    }
+
+    const byCategory: Record<string, number> = {};
+    for (const row of byCategoryAgg) {
+      byCategory[row._id || 'general'] = row.count;
+    }
+
+    res.json({
+      success: true,
+      privacyProtected: true,
+      reminders: [],
+      stats: {
+        total,
+        byStatus,
+        byCategory
+      }
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 };
 
-export const deleteAnyReminder = async (req: Request, res: Response) => {
-  try {
-    await Reminder.findByIdAndDelete(req.params.id);
-    res.json({ success: true, message: 'Reminder deleted' });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
-  }
+export const deleteAnyReminder = async (_req: Request, res: Response) => {
+  return res.status(403).json({
+    success: false,
+    message: 'ইউজার প্রাইভেসি সুরক্ষার কারণে অ্যাডমিন প্যানেল থেকে ব্যক্তিগত রিমাইন্ডার দেখা বা মুছা অনুমোদিত নয়।'
+  });
 };
 
-// --- Wishes Management ---
+// --- Wishes Management (Privacy-Protected Anonymous Aggregates Only) ---
 export const getAllWishes = async (req: Request, res: Response) => {
   try {
-    const wishes = await Wish.find().populate('userId', 'name mobile email').sort({ createdAt: -1 });
-    res.json({ success: true, wishes });
+    const [total, byStatusAgg, byMethodAgg] = await Promise.all([
+      Wish.countDocuments(),
+      Wish.aggregate([
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ]),
+      Wish.aggregate([
+        { $group: { _id: { $ifNull: ['$method', 'whatsapp'] }, count: { $sum: 1 } } }
+      ])
+    ]);
+
+    const byStatus: Record<string, number> = {};
+    for (const row of byStatusAgg) {
+      byStatus[row._id || 'unknown'] = row.count;
+    }
+
+    const byMethod: Record<string, number> = {};
+    for (const row of byMethodAgg) {
+      byMethod[row._id || 'whatsapp'] = row.count;
+    }
+
+    res.json({
+      success: true,
+      privacyProtected: true,
+      wishes: [],
+      stats: {
+        total,
+        byStatus,
+        byMethod
+      }
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 };
 
-export const deleteAnyWish = async (req: Request, res: Response) => {
-  try {
-    await Wish.findByIdAndDelete(req.params.id);
-    res.json({ success: true, message: 'Wish deleted' });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
-  }
+export const deleteAnyWish = async (_req: Request, res: Response) => {
+  return res.status(403).json({
+    success: false,
+    message: 'ইউজার প্রাইভেসি সুরক্ষার কারণে অ্যাডমিন প্যানেল থেকে ব্যক্তিগত উইশ দেখা বা মুছা অনুমোদিত নয়।'
+  });
 };
 
 // --- System Settings ---

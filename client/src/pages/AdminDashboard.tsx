@@ -120,28 +120,11 @@ interface SystemSettings {
   maintenanceEstimatedTime?: string;
 }
 
-interface AdminReminder {
-  _id: string;
-  title: string;
-  description: string;
-  date: string;
-  time: string;
-  userId: { _id: string; name: string; mobile: string; email: string };
-  category: string;
-  status: string;
-}
-
-interface AdminWish {
-  _id: string;
-  recipient: string;
-  senderName: string;
-  method: string;
-  contact: string;
-  scheduleDate: string;
-  scheduleTime: string;
-  status: string;
-  userId: { _id: string; name: string; mobile: string; email: string };
-  createdAt: string;
+interface AggregateStats {
+  total: number;
+  byStatus: Record<string, number>;
+  byCategory?: Record<string, number>;
+  byMethod?: Record<string, number>;
 }
 
 interface ErrorLogData {
@@ -171,8 +154,8 @@ export default function AdminDashboard() {
   const [templates, setTemplates] = useState<WishTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   
-  const [reminders, setReminders] = useState<AdminReminder[]>([]);
-  const [wishes, setWishes] = useState<AdminWish[]>([]);
+  const [reminderStats, setReminderStats] = useState<AggregateStats>({ total: 0, byStatus: {}, byCategory: {} });
+  const [wishStats, setWishStats] = useState<AggregateStats>({ total: 0, byStatus: {}, byMethod: {} });
   const [settings, setSettings] = useState<SystemSettings>({
     openaiApiKey: '', geminiApiKey: '', whatsappApiToken: '', twilioAccountSid: '', twilioPhoneNumber: '', smsGatewayKey: '', freeUserReminderLimit: 5, proUserReminderLimit: 100,
     bdappsApiKey: '', bdappsApiSecret: '', bdappsRedirectUrl: '', subscriptionFee: 190,
@@ -202,12 +185,6 @@ export default function AdminDashboard() {
   const [userSearchTerm, setUserSearchTerm] = useState('');
   const [userFilterStatus, setUserFilterStatus] = useState<'ALL' | 'SUBSCRIBED' | 'UNSUBSCRIBED'>('ALL');
   const [logSearchTerm, setLogSearchTerm] = useState('');
-
-  const [reminderSearchTerm, setReminderSearchTerm] = useState('');
-  const [reminderDateFilter, setReminderDateFilter] = useState('');
-
-  const [wishSearchTerm, setWishSearchTerm] = useState('');
-  const [wishDateFilter, setWishDateFilter] = useState('');
 
   // Mobile Drawer State
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -287,6 +264,12 @@ export default function AdminDashboard() {
           fetch(`${import.meta.env.VITE_API_URL}/admin/training-rules`, { headers })
         ]);
         
+        if (analyticsRes.status === 401 || analyticsRes.status === 403) {
+          localStorage.removeItem('adminToken');
+          navigate('/admin/login');
+          return;
+        }
+
         const analyticsJson = await analyticsRes.json();
         const usersJson = await usersRes.json();
         const templatesJson = await templatesRes.json();
@@ -300,8 +283,8 @@ export default function AdminDashboard() {
         if (usersJson.success) setUsers(usersJson.users);
         if (templatesJson.success) setTemplates(templatesJson.templates);
         if (settingsJson.success) setSettings(settingsJson.settings);
-        if (remindersJson.success) setReminders(remindersJson.reminders);
-        if (wishesJson.success) setWishes(wishesJson.wishes);
+        if (remindersJson.success && remindersJson.stats) setReminderStats(remindersJson.stats);
+        if (wishesJson.success && wishesJson.stats) setWishStats(wishesJson.stats);
         if (errorsJson.success) setErrorLogs(errorsJson.errors);
         if (trainingJson.success) setTrainingRules(trainingJson.rules);
         
@@ -556,40 +539,6 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleDeleteReminder = async (id: string) => {
-    if (!window.confirm('আপনি কি নিশ্চিত যে এই রিমাইন্ডারটি মুছতে চান?')) return;
-    try {
-      const res = await fetch(`${import.meta.env.VITE_API_URL}/admin/reminders/${id}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
-      });
-      const result = await res.json();
-      if (result.success) {
-        setReminders(reminders.filter(r => r._id !== id));
-        toast.success('রিমাইন্ডার মুছে ফেলা হয়েছে');
-      }
-    } catch (e) {
-      toast.error('Failed to delete reminder');
-    }
-  };
-
-  const handleDeleteWish = async (id: string) => {
-    if (!window.confirm('আপনি কি নিশ্চিত যে এই উইশটি মুছতে চান?')) return;
-    try {
-      const res = await fetch(`${import.meta.env.VITE_API_URL}/admin/wishes/${id}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
-      });
-      const result = await res.json();
-      if (result.success) {
-        setWishes(wishes.filter(w => w._id !== id));
-        toast.success('উইশ মুছে ফেলা হয়েছে');
-      }
-    } catch (e) {
-      toast.error('Failed to delete wish');
-    }
-  };
-
   const handleLogout = () => {
     localStorage.removeItem('adminToken');
     toast.success('অ্যাডমিন প্যানেল থেকে লগআউট করা হয়েছে');
@@ -628,24 +577,6 @@ export default function AdminDashboard() {
     log.message?.toLowerCase().includes(logSearchTerm.toLowerCase()) || 
     log.type?.toLowerCase().includes(logSearchTerm.toLowerCase())
   ) || [];
-
-  const filteredReminders = reminders.filter(r => {
-    const matchesSearch = r.title?.toLowerCase().includes(reminderSearchTerm.toLowerCase()) || 
-                          r.userId?.name?.toLowerCase().includes(reminderSearchTerm.toLowerCase()) || 
-                          r.userId?.mobile?.includes(reminderSearchTerm);
-    const rDate = r.date ? new Date(r.date).toISOString().split('T')[0] : '';
-    const matchesDate = reminderDateFilter ? rDate === reminderDateFilter : true;
-    return matchesSearch && matchesDate;
-  });
-
-  const filteredWishes = wishes.filter(w => {
-    const matchesSearch = w.recipient?.toLowerCase().includes(wishSearchTerm.toLowerCase()) || 
-                          w.userId?.name?.toLowerCase().includes(wishSearchTerm.toLowerCase()) || 
-                          w.userId?.mobile?.includes(wishSearchTerm);
-    const wDate = w.scheduleDate ? new Date(w.scheduleDate).toISOString().split('T')[0] : '';
-    const matchesDate = wishDateFilter ? wDate === wishDateFilter : true;
-    return matchesSearch && matchesDate;
-  });
 
   // Calculate Revenue and Growth Metrics
   const now = new Date();
@@ -1985,129 +1916,103 @@ export default function AdminDashboard() {
 
           {activeTab === 'reminders' && (
             <div className="animate-in fade-in slide-in-from-right-8 duration-500">
-              <div className="bg-white rounded-[20px] sm:rounded-[32px] p-4 sm:p-6 md:p-8 shadow-xl border border-slate-100 flex flex-col min-h-[500px] md:h-[75vh]">
-                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-6 sm:mb-8">
+              <div className="bg-white rounded-[20px] sm:rounded-[32px] p-4 sm:p-6 md:p-8 shadow-xl border border-slate-100 flex flex-col gap-6">
+                <div>
+                  <h2 className="text-xl sm:text-2xl font-bold text-slate-800 flex items-center gap-2">
+                    <Bell className="w-6 h-6 sm:w-7 sm:h-7 text-[#0A7756]" />
+                    রিমাইন্ডার পরিসংখ্যান
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1 ml-8 sm:ml-9">
+                    সিস্টেমের সামগ্রিক রিমাইন্ডার সংখ্যা (ইউজারের ব্যক্তিগত তথ্য সম্পূর্ণ গোপন রাখা হয়েছে)
+                  </p>
+                </div>
+
+                <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                   <div>
-                    <h2 className="text-xl sm:text-2xl font-bold text-slate-800 flex items-center gap-2">
-                      <Bell className="w-6 h-6 sm:w-7 sm:h-7 text-[#0A7756]" /> 
-                      রিমাইন্ডার ম্যানেজমেন্ট
-                    </h2>
-                    <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1 ml-8 sm:ml-9">সিস্টেমের সমস্ত ইউজারের রিমাইন্ডারসমূহ</p>
-                  </div>
-                  
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                    <div className="relative flex-1">
-                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                      <input 
-                        type="text" 
-                        placeholder="নাম, মোবাইল বা টাইটেল খুঁজুন..." 
-                        value={reminderSearchTerm}
-                        onChange={(e) => setReminderSearchTerm(e.target.value)}
-                        className="pl-9 pr-4 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:border-[#0A7756] w-full sm:w-64"
-                      />
-                    </div>
-                    <input 
-                      type="date"
-                      value={reminderDateFilter}
-                      onChange={(e) => setReminderDateFilter(e.target.value)}
-                      className="px-3 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:border-[#0A7756] w-full sm:w-auto"
-                    />
+                    <h4 className="text-sm font-bold text-emerald-900">ইউজার প্রাইভেসি সুরক্ষিত</h4>
+                    <p className="text-xs sm:text-sm text-emerald-800 mt-0.5 leading-relaxed">
+                      ইউজারের ব্যক্তিগত গোপনীয়তা রক্ষার্থে কোনো ইউজারের ব্যক্তিগত রিমাইন্ডারের শিরোনাম, বিবরণ, সময়, নাম বা মোবাইল নম্বর অ্যাডমিন প্যানেলে প্রদর্শন করা হয় না। এখানে শুধুমাত্র অ্যানোনিমাস (পরিচয়বিহীন) মোট সংখ্যা দেখানো হচ্ছে।
+                    </p>
                   </div>
                 </div>
-                
-                <div className="flex-1 overflow-y-auto pr-4 space-y-4">
-                  {filteredReminders.length > 0 ? (
-                    filteredReminders.map((r) => (
-                      <div key={r._id} className="p-5 rounded-2xl border border-slate-100 bg-slate-50 flex flex-col sm:flex-row justify-between sm:items-center gap-4">
-                        <div className="flex-1">
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className="text-xs font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-md uppercase tracking-wider">{r.category}</span>
-                            <span className={`text-xs font-bold px-2.5 py-1 rounded-md uppercase tracking-wider ${r.status === 'Cancelled' ? 'bg-red-100 text-red-600' : r.status === 'Completed' ? 'bg-green-100 text-green-600' : 'bg-yellow-100 text-yellow-600'}`}>{r.status}</span>
-                            <span className="text-xs font-bold text-slate-500 bg-slate-200 px-2.5 py-1 rounded-md">{new Date(r.date).toLocaleDateString()} {r.time}</span>
-                          </div>
-                          <h3 className="text-lg font-bold text-slate-800">{r.title}</h3>
-                          <p className="text-sm font-medium text-slate-600 line-clamp-1">{r.description || 'N/A'}</p>
-                          <p className="text-xs font-bold text-slate-500 mt-2">ইউজার: {r.userId?.name || 'Unknown'} ({r.userId?.mobile || 'N/A'})</p>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-5 rounded-2xl border border-slate-100 bg-slate-50">
+                    <p className="text-xs font-bold text-slate-500">মোট রিমাইন্ডার</p>
+                    <p className="text-3xl font-black text-slate-900 mt-1">{reminderStats.total}</p>
+                  </div>
+                  <div className="p-5 rounded-2xl border border-amber-100 bg-amber-50/60">
+                    <p className="text-xs font-bold text-amber-700">পেন্ডিং (Pending)</p>
+                    <p className="text-3xl font-black text-amber-800 mt-1">{reminderStats.byStatus?.Pending || 0}</p>
+                  </div>
+                  <div className="p-5 rounded-2xl border border-emerald-100 bg-emerald-50/60">
+                    <p className="text-xs font-bold text-emerald-700">সম্পন্ন (Completed)</p>
+                    <p className="text-3xl font-black text-emerald-800 mt-1">{reminderStats.byStatus?.Completed || 0}</p>
+                  </div>
+                  <div className="p-5 rounded-2xl border border-rose-100 bg-rose-50/60">
+                    <p className="text-xs font-bold text-rose-700">বাতিল (Cancelled)</p>
+                    <p className="text-3xl font-black text-rose-800 mt-1">{reminderStats.byStatus?.Cancelled || 0}</p>
+                  </div>
+                </div>
+
+                {reminderStats.byCategory && Object.keys(reminderStats.byCategory).length > 0 && (
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-700 mb-3">ক্যাটাগরি অনুযায়ী মোট সংখ্যা</h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                      {Object.entries(reminderStats.byCategory).map(([cat, count]) => (
+                        <div key={cat} className="p-3.5 rounded-xl border border-slate-200/80 bg-white flex items-center justify-between">
+                          <span className="text-xs font-bold uppercase text-slate-600">{cat}</span>
+                          <span className="text-base font-black text-[#0A7756]">{count}</span>
                         </div>
-                        <button onClick={() => handleDeleteReminder(r._id)} className="p-3 bg-white text-slate-600 rounded-xl hover:bg-red-50 hover:text-red-600 border border-slate-200 shrink-0 shadow-sm transition">
-                          <Trash2 className="w-5 h-5" />
-                        </button>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="text-center py-20 flex flex-col items-center justify-center h-full text-slate-400">
-                      <Bell className="w-16 h-16 mb-4 text-slate-200" />
-                      <p className="font-medium text-lg">কোনো রিমাইন্ডার পাওয়া যায়নি</p>
+                      ))}
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
 
           {activeTab === 'wishes' && (
             <div className="animate-in fade-in slide-in-from-right-8 duration-500">
-              <div className="bg-white rounded-[20px] sm:rounded-[32px] p-4 sm:p-6 md:p-8 shadow-xl border border-slate-100 flex flex-col min-h-[500px] md:h-[75vh]">
-                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-6 sm:mb-8">
+              <div className="bg-white rounded-[20px] sm:rounded-[32px] p-4 sm:p-6 md:p-8 shadow-xl border border-slate-100 flex flex-col gap-6">
+                <div>
+                  <h2 className="text-xl sm:text-2xl font-bold text-slate-800 flex items-center gap-2">
+                    <Star className="w-6 h-6 sm:w-7 sm:h-7 text-[#0A7756]" />
+                    উইশ পরিসংখ্যান
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1 ml-8 sm:ml-9">
+                    সিস্টেমের সামগ্রিক উইশ ডেলিভারি সংখ্যা (ইউজারের ব্যক্তিগত বার্তা ও পরিচয় গোপন রাখা হয়েছে)
+                  </p>
+                </div>
+
+                <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                   <div>
-                    <h2 className="text-xl sm:text-2xl font-bold text-slate-800 flex items-center gap-2">
-                      <Star className="w-6 h-6 sm:w-7 sm:h-7 text-[#0A7756]" /> 
-                      উইশ ম্যানেজমেন্ট
-                    </h2>
-                    <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1 ml-8 sm:ml-9">সিস্টেমের সমস্ত ইউজারের উইশসমূহ</p>
-                  </div>
-                  
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                    <div className="relative flex-1">
-                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                      <input 
-                        type="text" 
-                        placeholder="নাম, মোবাইল বা প্রাপক খুঁজুন..." 
-                        value={wishSearchTerm}
-                        onChange={(e) => setWishSearchTerm(e.target.value)}
-                        className="pl-9 pr-4 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:border-[#0A7756] w-full sm:w-64"
-                      />
-                    </div>
-                    <input 
-                      type="date"
-                      value={wishDateFilter}
-                      onChange={(e) => setWishDateFilter(e.target.value)}
-                      className="px-3 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:border-[#0A7756] w-full sm:w-auto"
-                    />
+                    <h4 className="text-sm font-bold text-emerald-900">ইউজার প্রাইভেসি সুরক্ষিত</h4>
+                    <p className="text-xs sm:text-sm text-emerald-800 mt-0.5 leading-relaxed">
+                      ব্যক্তিগত গোপনীয়তা রক্ষার্থে কোনো ইউজারের উইশ বার্তা, প্রাপক বা প্রেরকের নাম এবং মোবাইল নম্বর অ্যাডমিন প্যানেলে দেখানো হয় না।
+                    </p>
                   </div>
                 </div>
-                
-                <div className="flex-1 overflow-y-auto pr-4 space-y-4">
-                  {filteredWishes.length > 0 ? (
-                    filteredWishes.map((w) => (
-                      <div key={w._id} className="p-5 rounded-2xl border border-slate-100 bg-slate-50 flex flex-col sm:flex-row justify-between sm:items-center gap-4">
-                        <div className="flex-1">
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-md uppercase tracking-wider">{w.method}</span>
-                            <span className={`text-xs font-bold px-2.5 py-1 rounded-md ${w.status === 'sent' ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'}`}>
-                              {w.status}
-                            </span>
-                            {w.scheduleDate && (
-                              <span className="text-xs font-bold text-slate-500 bg-slate-200 px-2.5 py-1 rounded-md">
-                                {new Date(w.scheduleDate).toLocaleDateString()} {w.scheduleTime}
-                              </span>
-                            )}
-                          </div>
-                          <h3 className="text-lg font-bold text-slate-800">প্রাপক: {w.recipient}</h3>
-                          <p className="text-sm font-medium text-slate-600 mt-1">প্রেরক: {w.senderName}</p>
-                          <p className="text-xs font-bold text-slate-500 mt-2">ইউজার: {w.userId?.name || 'Unknown'} ({w.userId?.mobile || 'N/A'})</p>
-                        </div>
-                        <button onClick={() => handleDeleteWish(w._id)} className="p-3 bg-white text-slate-600 rounded-xl hover:bg-red-50 hover:text-red-600 border border-slate-200 shrink-0 shadow-sm transition">
-                          <Trash2 className="w-5 h-5" />
-                        </button>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="text-center py-20 flex flex-col items-center justify-center h-full text-slate-400">
-                      <Star className="w-16 h-16 mb-4 text-slate-200" />
-                      <p className="font-medium text-lg">কোনো উইশ পাওয়া যায়নি</p>
-                    </div>
-                  )}
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-5 rounded-2xl border border-slate-100 bg-slate-50">
+                    <p className="text-xs font-bold text-slate-500">মোট উইশ</p>
+                    <p className="text-3xl font-black text-slate-900 mt-1">{wishStats.total}</p>
+                  </div>
+                  <div className="p-5 rounded-2xl border border-emerald-100 bg-emerald-50/60">
+                    <p className="text-xs font-bold text-emerald-700">পাঠানো হয়েছে (Sent)</p>
+                    <p className="text-3xl font-black text-emerald-800 mt-1">{wishStats.byStatus?.sent || 0}</p>
+                  </div>
+                  <div className="p-5 rounded-2xl border border-amber-100 bg-amber-50/60">
+                    <p className="text-xs font-bold text-amber-700">অপেক্ষমাণ (Pending)</p>
+                    <p className="text-3xl font-black text-amber-800 mt-1">{wishStats.byStatus?.pending || 0}</p>
+                  </div>
+                  <div className="p-5 rounded-2xl border border-rose-100 bg-rose-50/60">
+                    <p className="text-xs font-bold text-rose-700">ব্যর্থ (Failed)</p>
+                    <p className="text-3xl font-black text-rose-800 mt-1">{wishStats.byStatus?.failed || 0}</p>
+                  </div>
                 </div>
               </div>
             </div>

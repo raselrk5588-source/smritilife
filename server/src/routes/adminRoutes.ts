@@ -1,11 +1,15 @@
 import express from 'express';
-import { setupAdmin, loginAdmin, getAnalytics, getUsers, toggleSubscription, deleteUser, createDemoUser, getTemplates, createTemplate, updateTemplate, deleteTemplate, getSettings, updateSettings, getAllReminders, deleteAnyReminder, getAllWishes, deleteAnyWish, getErrorLogs, logClientError, getTrainingRules, createTrainingRule, updateTrainingRule, deleteTrainingRule } from '../controllers/adminController';
+import { protectAdmin, setupAdmin, loginAdmin, getAnalytics, getUsers, toggleSubscription, deleteUser, createDemoUser, getTemplates, createTemplate, updateTemplate, deleteTemplate, getSettings, updateSettings, getAllReminders, deleteAnyReminder, getAllWishes, deleteAnyWish, getErrorLogs, logClientError, getTrainingRules, createTrainingRule, updateTrainingRule, deleteTrainingRule } from '../controllers/adminController';
 import { getVisitorAnalytics } from '../controllers/visitorController';
 
 const router = express.Router();
 
 router.post('/setup', setupAdmin);
 router.post('/login', loginAdmin);
+router.post('/errors', logClientError);
+
+router.use(protectAdmin as any);
+
 router.get('/analytics', getAnalytics);
 router.get('/visitor-analytics', getVisitorAnalytics);
 router.get('/users', getUsers);
@@ -28,7 +32,6 @@ router.get('/wishes', getAllWishes);
 router.delete('/wishes/:id', deleteAnyWish);
 
 router.get('/errors', getErrorLogs);
-router.post('/errors', logClientError);
 
 router.get('/training-rules', getTrainingRules);
 router.post('/training-rules', createTrainingRule);
