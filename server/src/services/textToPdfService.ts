@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import PDFDocument from 'pdfkit';
@@ -674,4 +675,140 @@ export async function convertTextToPdfBuffer(input: {
     title: finalTitle || safeBaseName,
     engine: 'pdfkit'
   };
+}
+
+/**
+ * Checks if an uploaded file (TXT, Markdown, CSV, Log, Image, DOCX) can be converted to PDF
+ */
+export function isConvertibleFileToPdf(mimeType: string = '', filename: string = ''): boolean {
+  const m = mimeType.toLowerCase();
+  const f = filename.toLowerCase();
+  if (m.startsWith('text/') || /\.(?:txt|md|csv|log|json|rtf)$/i.test(f)) return true;
+  if (m.startsWith('image/') || /\.(?:jpg|jpeg|png|webp|bmp)$/i.test(f)) return true;
+  if (m.includes('wordprocessingml') || m.includes('msword') || /\.docx$/i.test(f)) return true;
+  return false;
+}
+
+/**
+ * Extract plain paragraph text from a .docx ZIP buffer using built-in zlib (zero extra dependencies)
+ */
+function extractTextFromDocxBuffer(docxBuffer: Buffer): string {
+  try {
+    // Scan ZIP local file headers (signature PK\x03\x04)
+    let offset = 0;
+    while (offset < docxBuffer.length - 30) {
+      if (
+        docxBuffer[offset] === 0x50 &&
+        docxBuffer[offset + 1] === 0x4b &&
+        docxBuffer[offset + 2] === 0x03 &&
+        docxBuffer[offset + 3] === 0x04
+      ) {
+        const compression = docxBuffer.readUInt16LE(offset + 8);
+        const compressedSize = docxBuffer.readUInt32LE(offset + 18);
+        const nameLen = docxBuffer.readUInt16LE(offset + 26);
+        const extraLen = docxBuffer.readUInt16LE(offset + 28);
+        const fileName = docxBuffer.toString('utf8', offset + 30, offset + 30 + nameLen);
+        const dataStart = offset + 30 + nameLen + extraLen;
+
+        if (fileName === 'word/document.xml' && compressedSize > 0 && dataStart + compressedSize <= docxBuffer.length) {
+          const compressedData = docxBuffer.subarray(dataStart, dataStart + compressedSize);
+          const xmlBuf = compression === 8 ? zlib.inflateRawSync(compressedData) : compressedData;
+          const xmlStr = xmlBuf.toString('utf8');
+          const paragraphs = xmlStr.split(/<\/w:p>/i).map(p => {
+            const texts = p.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/gi) || [];
+            return texts
+              .map(t =>
+                t
+                  .replace(/<[^>]+>/g, '')
+                  .replace(/&amp;/g, '&')
+                  .replace(/&lt;/g, '<')
+                  .replace(/&gt;/g, '>')
+                  .replace(/&quot;/g, '"')
+                  .replace(/&apos;/g, "'")
+              )
+              .join('');
+          });
+          return paragraphs.filter(p => p.trim().length > 0).join('\n\n');
+        }
+
+        offset = dataStart + (compressedSize > 0 ? compressedSize : 1);
+      } else {
+        offset += 1;
+      }
+    }
+  } catch (err) {
+    console.warn('[TextToPdf] Failed extracting text from docx:', err);
+  }
+  return '';
+}
+
+/**
+ * Convert an image buffer cleanly into an A4 PDF fitting aspect ratio
+ */
+async function renderImageToPdfBuffer(imageBuffer: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    try {
+      const doc = new PDFDocument({ size: 'A4', margin: 36 });
+      const chunks: Buffer[] = [];
+      doc.on('data', (c) => chunks.push(c));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      const maxW = doc.page.width - 72;
+      const maxH = doc.page.height - 72;
+      doc.image(imageBuffer, 36, 36, { fit: [maxW, maxH], align: 'center', valign: 'center' });
+      doc.end();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+/**
+ * Converts uploaded TXT / MD / CSV / Image / DOCX file buffers into a crisp PDF
+ */
+export async function convertFileBufferToPdf(
+  fileBuffer: Buffer,
+  mimeType: string = '',
+  filename: string = 'document',
+  explicitTitle?: string
+): Promise<TextToPdfResult> {
+  const m = mimeType.toLowerCase();
+  const f = filename.toLowerCase();
+  const cleanTitle = (explicitTitle || filename.replace(/\.[^.]+$/, '') || 'Smriti_Document')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .trim()
+    .substring(0, 60) || 'Smriti_Document';
+
+  // 1. Image -> Single-page A4 PDF
+  if (m.startsWith('image/') || /\.(?:jpg|jpeg|png|webp|bmp)$/i.test(f)) {
+    const pdfBuf = await renderImageToPdfBuffer(fileBuffer);
+    return {
+      buffer: pdfBuf,
+      filename: `${cleanTitle}.pdf`,
+      title: cleanTitle,
+      engine: 'pdfkit'
+    };
+  }
+
+  // 2. DOCX -> Extract paragraphs and render formatted PDF
+  if (m.includes('wordprocessingml') || m.includes('msword') || /\.docx$/i.test(f)) {
+    const extracted = extractTextFromDocxBuffer(fileBuffer);
+    if (!extracted.trim()) {
+      throw new Error('Word ফাইল থেকে লেখা বের করা যায়নি');
+    }
+    return await convertTextToPdfBuffer({
+      rawInput: extracted,
+      explicitTitle: cleanTitle,
+      alreadyCleanBody: true
+    });
+  }
+
+  // 3. Text / CSV / Log / Markdown / JSON -> Formatted PDF
+  const rawText = fileBuffer.toString('utf8');
+  return await convertTextToPdfBuffer({
+    rawInput: rawText,
+    explicitTitle: cleanTitle,
+    alreadyCleanBody: true
+  });
 }
