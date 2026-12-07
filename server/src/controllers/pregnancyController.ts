@@ -1,5 +1,10 @@
 import { Request, Response } from 'express';
 import Pregnancy from '../models/Pregnancy';
+import User from '../models/User';
+import Reminder from '../models/Reminder';
+import { formatPregnancyStatusWhatsApp } from '../services/pregnancyService';
+import { formatDateBn } from '../services/periodService';
+import { sendMetaWhatsAppMessage } from './whatsappController';
 
 // Helper: Calculate Gestational Age
 export const calculateGestationalAge = (lmpDate: Date) => {
@@ -112,9 +117,23 @@ export const setupPregnancy = async (req: Request, res: Response) => {
       { upsert: true, new: true }
     );
 
+    // Send immediate confirmation & Week Milestone Card to user's WhatsApp
+    let whatsappSent = false;
+    try {
+      const user = await User.findById(userId).select('whatsapp mobile honorific');
+      const targetPhone = user?.whatsapp || user?.mobile;
+      if (targetPhone && pregnancy) {
+        const msg = formatPregnancyStatusWhatsApp(pregnancy, true, user?.honorific);
+        whatsappSent = await sendMetaWhatsAppMessage(targetPhone, msg);
+      }
+    } catch (waErr) {
+      console.warn('[PregnancyController] Failed sending setup WhatsApp message:', waErr);
+    }
+
     return res.status(200).json({
       message: 'মাতৃত্ব প্রোফাইল সফলভাবে তৈরি হয়েছে! 🌸',
-      pregnancy
+      pregnancy,
+      whatsappSent
     });
   } catch (error: any) {
     console.error('[PregnancyController] setupPregnancy error:', error);
@@ -200,6 +219,35 @@ export const addOrUpdateVisit = async (req: Request, res: Response) => {
     }
 
     await pregnancy.save();
+
+    // Sync WhatsApp reminder & send confirmation when adding a new doctor visit from web portal
+    if (!visitId) {
+      try {
+        const visitDateObj = new Date(date);
+        await Reminder.create({
+          userId,
+          title: `🩺 মাতৃত্বকালীন চেকআপ: ${title}`,
+          description: `${pregnancy.babyNickname || 'সোনামণি'}-এর জন্য নির্ধারিত ডাক্তার ভিজিট রয়েছে আজ। কাগজপত্র ও প্রেসক্রিপশন সাথে রাখুন।`,
+          date: visitDateObj,
+          time: '09:00',
+          priority: 'High',
+          category: 'health',
+          repeat: 'Once',
+          status: 'Pending',
+          isAlarm: false
+        });
+        const user = await User.findById(userId).select('whatsapp mobile');
+        const targetPhone = user?.whatsapp || user?.mobile;
+        if (targetPhone) {
+          await sendMetaWhatsAppMessage(
+            targetPhone,
+            `🩺 *ডাক্তার ভিজিট সফলভাবে সেভ হয়েছে!*\n📌 *বিষয়:* ${title}\n📅 *তারিখ:* ${formatDateBn(visitDateObj)}\n🔔 নির্ধারিত তারিখে সকাল ৯টায় আপনাকে রিমাইন্ডার পাঠানো হবে।`
+          );
+        }
+      } catch (waErr) {
+        console.warn('[PregnancyController] Failed syncing visit to WhatsApp:', waErr);
+      }
+    }
 
     return res.status(200).json({
       message: 'ডাক্তারের ভিজিট সফলভাবে সংরক্ষণ করা হয়েছে! 🩺',

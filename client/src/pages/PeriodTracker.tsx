@@ -93,7 +93,7 @@ export default function PeriodTracker() {
   const handleQuickLogToday = async () => {
     try {
       setSubmitting(true);
-      const todayIso = new Date().toISOString().split('T')[0];
+      const todayIso = new Date().toLocaleDateString('en-CA');
       const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/period/log`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -106,7 +106,7 @@ export default function PeriodTracker() {
       if (res.ok) {
         const data = await res.json();
         setStatus(data.status);
-        toast.success('আজকের তারিখ সফলভাবে সেভ করা হয়েছে!');
+        toast.success(data.whatsappSent ? 'আজকের তারিখ সেভ ও WhatsApp-এ পাঠানো হয়েছে!' : 'আজকের তারিখ সফলভাবে সেভ করা হয়েছে!');
       } else {
         toast.error('সেভ করতে সমস্যা হয়েছে');
       }
@@ -137,7 +137,7 @@ export default function PeriodTracker() {
         setStatus(data.status);
         setShowLogModal(false);
         setNotes('');
-        toast.success('পিরিয়ড শুরুর তারিখ সেভ হয়েছে!');
+        toast.success(data.whatsappSent ? 'তারিখ সেভ ও WhatsApp-এ আপডেট পাঠানো হয়েছে!' : 'পিরিয়ড শুরুর তারিখ সেভ হয়েছে!');
       } else {
         toast.error('সেভ করতে সমস্যা হয়েছে');
       }

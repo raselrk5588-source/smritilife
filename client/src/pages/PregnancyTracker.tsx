@@ -22,6 +22,7 @@ import {
   X
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { fetchWithAuth } from '../utils/api';
 import { PREGNANCY_WEEKS, type IPregnancyWeekInfo } from '../data/pregnancyMilestones';
 
 interface IKickLog {
@@ -107,13 +108,12 @@ export default function PregnancyTracker() {
   };
 
   // Fetch pregnancy profile
+  const apiBase = import.meta.env.VITE_API_URL || '/api';
+
   const fetchPregnancy = async () => {
     try {
       setLoading(true);
-      const token = localStorage.getItem('token');
-      const res = await fetch('/api/pregnancy', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await fetchWithAuth(`${apiBase}/pregnancy`);
       if (res.ok) {
         const data = await res.json();
         if (data.pregnancy) {
@@ -164,13 +164,9 @@ export default function PregnancyTracker() {
 
     try {
       setSavingSetup(true);
-      const token = localStorage.getItem('token');
-      const res = await fetch('/api/pregnancy', {
+      const res = await fetchWithAuth(`${apiBase}/pregnancy`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           method: setupMethod,
           lmpDate: setupMethod === 'lmp' ? lmpDateInput : undefined,
@@ -180,7 +176,8 @@ export default function PregnancyTracker() {
       });
 
       if (res.ok) {
-        toast.success('মাতৃত্ব ট্র্যাকার সফলভাবে কনফিগার হয়েছে! 🌸');
+        const resData = await res.json().catch(() => ({}));
+        toast.success(resData.whatsappSent ? 'মাতৃত্ব ট্র্যাকার সেভ ও WhatsApp-এ আপডেট পাঠানো হয়েছে! 🌸' : 'মাতৃত্ব ট্র্যাকার সফলভাবে কনফিগার হয়েছে! 🌸');
         setShowSetupModal(false);
         fetchPregnancy();
       } else {
@@ -214,14 +211,10 @@ export default function PregnancyTracker() {
     }
     try {
       setSavingKick(true);
-      const token = localStorage.getItem('token');
       const durationMins = Math.max(1, Math.round(kickTimerSeconds / 60));
-      const res = await fetch('/api/pregnancy/kick', {
+      const res = await fetchWithAuth(`${apiBase}/pregnancy/kick`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           count: currentSessionKicks,
           durationMinutes: durationMins
@@ -254,13 +247,9 @@ export default function PregnancyTracker() {
 
     try {
       setSavingVisit(true);
-      const token = localStorage.getItem('token');
-      const res = await fetch('/api/pregnancy/visit', {
+      const res = await fetchWithAuth(`${apiBase}/pregnancy/visit`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: visitTitle,
           date: visitDate,
@@ -290,13 +279,9 @@ export default function PregnancyTracker() {
   // Toggle Doctor Visit Completed
   const handleToggleVisit = async (visit: IDoctorVisit) => {
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch('/api/pregnancy/visit', {
+      const res = await fetchWithAuth(`${apiBase}/pregnancy/visit`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           visitId: visit._id,
           title: visit.title,
@@ -319,10 +304,8 @@ export default function PregnancyTracker() {
   const handleDeleteVisit = async (visitId: string) => {
     if (!window.confirm('আপনি কি এই ভিজিটটি মুছে ফেলতে চান?')) return;
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`/api/pregnancy/visit/${visitId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
+      const res = await fetchWithAuth(`${apiBase}/pregnancy/visit/${visitId}`, {
+        method: 'DELETE'
       });
       if (res.ok) {
         toast.success('ভিজিট মুছে ফেলা হয়েছে');
@@ -338,13 +321,9 @@ export default function PregnancyTracker() {
     if (!pregnancy) return;
     const nextVal = !pregnancy.weeklyReminderEnabled;
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch('/api/pregnancy/settings', {
+      const res = await fetchWithAuth(`${apiBase}/pregnancy/settings`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ weeklyReminderEnabled: nextVal })
       });
       if (res.ok) {
@@ -360,10 +339,8 @@ export default function PregnancyTracker() {
   const handleResetPregnancy = async () => {
     if (!window.confirm('আপনি কি মাতৃত্ব ট্র্যাকার রিসেট করতে চান? সব তথ্য মুছে যাবে।')) return;
     try {
-      const token = localStorage.getItem('token');
-      const res = await fetch('/api/pregnancy', {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
+      const res = await fetchWithAuth(`${apiBase}/pregnancy`, {
+        method: 'DELETE'
       });
       if (res.ok) {
         toast.success('মাতৃত্ব ট্র্যাকার রিসেট করা হয়েছে');

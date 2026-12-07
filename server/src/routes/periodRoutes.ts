@@ -1,10 +1,13 @@
 import express, { Request, Response } from 'express';
+import User from '../models/User';
 import {
   getPeriodStatus,
   logPeriodStart,
   updatePeriodSettings,
-  deletePeriodEntry
+  deletePeriodEntry,
+  formatPeriodStatusWhatsApp
 } from '../services/periodService';
+import { sendMetaWhatsAppMessage } from '../controllers/whatsappController';
 
 const router = express.Router();
 
@@ -36,7 +39,27 @@ router.post('/log', async (req: Request, res: Response) => {
       notes
     });
 
-    res.status(201).json({ success: true, status });
+    // Notify user immediately on WhatsApp when logged from Web Portal
+    let whatsappSent = false;
+    try {
+      const user = await User.findById(userId).select('whatsapp mobile honorific');
+      const targetPhone = user?.whatsapp || user?.mobile;
+      if (targetPhone) {
+        const salutation = user?.honorific ? ` ${user.honorific}` : '';
+        const statusMsg = formatPeriodStatusWhatsApp(status, true);
+        const reminderNote = status.reminderEnabled
+          ? `\n\n🔔 পরবর্তী তারিখের ২ দিন আগে আপনাকে স্বয়ংক্রিয় রিমাইন্ডার পাঠানো হবে।`
+          : '';
+        whatsappSent = await sendMetaWhatsAppMessage(
+          targetPhone,
+          `📱 ওয়েব পোর্টাল আপডেট${salutation}:\n\n${statusMsg}${reminderNote}`
+        );
+      }
+    } catch (waErr) {
+      console.warn('[PeriodRoutes] Failed to send WhatsApp confirmation:', waErr);
+    }
+
+    res.status(201).json({ success: true, status, whatsappSent });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message });
   }
