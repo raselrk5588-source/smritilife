@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import UserDocument from '../models/UserDocument';
 import { detectDocumentCategory, saveFileToDisk, getDocumentBuffer } from '../services/documentService';
 import { convertBufferToWordDocx } from '../services/pdfToWordService';
+import { convertTextToPdfBuffer } from '../services/textToPdfService';
 import path from 'path';
 import fs from 'fs';
 
@@ -343,6 +344,37 @@ export const convertUploadedFileToWord = async (req: Request, res: Response) => 
     return res.status(500).json({
       success: false,
       message: error.message || 'Word ফাইলে রূপান্তর ব্যর্থ হয়েছে'
+    });
+  }
+};
+
+/**
+ * POST /api/documents/text-to-pdf - Convert text/markdown/AI prompt directly to PDF download
+ */
+export const convertTextToPdfEndpoint = async (req: Request, res: Response) => {
+  try {
+    const { text, title, aiCompose } = req.body;
+    if (!text || !String(text).trim()) {
+      return res.status(400).json({ success: false, message: 'অনুগ্রহ করে টেক্সট বা লেখা দিন' });
+    }
+
+    const result = await convertTextToPdfBuffer({
+      rawInput: String(text),
+      explicitTitle: title ? String(title).trim() : undefined,
+      alreadyCleanBody: !aiCompose
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(result.filename)}"`
+    );
+    return res.send(result.buffer);
+  } catch (error: any) {
+    console.error('[DocumentController] convertTextToPdfEndpoint error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'PDF তৈরি করা সম্ভব হয়নি'
     });
   }
 };

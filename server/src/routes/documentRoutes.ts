@@ -8,7 +8,8 @@ import {
   deleteDocument,
   updateDocument,
   convertSavedDocumentToWord,
-  convertUploadedFileToWord
+  convertUploadedFileToWord,
+  convertTextToPdfEndpoint
 } from '../controllers/documentController';
 
 const router = express.Router();
@@ -16,6 +17,7 @@ const router = express.Router();
 router.get('/', getDocuments);
 router.post('/', uploadDocument);
 router.post('/convert-word', convertUploadedFileToWord);
+router.post('/text-to-pdf', convertTextToPdfEndpoint);
 router.get('/:id', getDocumentById);
 router.put('/:id', updateDocument);
 router.patch('/:id', updateDocument);

@@ -58,6 +58,13 @@ export default function Documents() {
   const [convertingDocId, setConvertingDocId] = useState<string | null>(null);
   const [isDirectConverting, setIsDirectConverting] = useState(false);
 
+  // Text to PDF Modal State
+  const [showTextToPdfModal, setShowTextToPdfModal] = useState(false);
+  const [pdfTitleInput, setPdfTitleInput] = useState('');
+  const [pdfTextInput, setPdfTextInput] = useState('');
+  const [pdfAiCompose, setPdfAiCompose] = useState(false);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
   // Dynamically extract user-defined categories from documents
   const userCategories = Array.from(
     new Set(
@@ -259,6 +266,53 @@ export default function Documents() {
     reader.readAsDataURL(file);
   };
 
+  const handleTextToPdfSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pdfTextInput.trim()) {
+      toast.error('অনুগ্রহ করে PDF করার জন্য লেখা দিন');
+      return;
+    }
+
+    try {
+      setIsGeneratingPdf(true);
+      toast.loading('PDF তৈরি হচ্ছে...', { id: 'textToPdfToast' });
+      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/documents/text-to-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: pdfTextInput,
+          title: pdfTitleInput.trim() || undefined,
+          aiCompose: pdfAiCompose
+        })
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || 'PDF তৈরি করা যায়নি');
+      }
+
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const fileBase = (pdfTitleInput.trim() || 'Smriti_Document').replace(/[\\/:*?"<>|]/g, '_');
+      a.download = `${fileBase}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success('PDF ফাইল সফলভাবে ডাউনলোড হয়েছে!', { id: 'textToPdfToast' });
+      setShowTextToPdfModal(false);
+      setPdfTitleInput('');
+      setPdfTextInput('');
+      setPdfAiCompose(false);
+    } catch (err: any) {
+      toast.error(err?.message || 'PDF তৈরি করতে সমস্যা হয়েছে', { id: 'textToPdfToast' });
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
   const handleDownload = async (doc: DocumentItem) => {
     try {
       toast.loading('ফাইল ডাউনলোড হচ্ছে...', { id: 'docDownload' });
@@ -419,8 +473,17 @@ export default function Documents() {
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-            <label className="bg-emerald-950/35 hover:bg-emerald-950/50 text-white border border-white/25 font-bold px-4 py-2 sm:px-4 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 cursor-pointer">
+          <div className="flex flex-wrap items-stretch sm:items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowTextToPdfModal(true)}
+              className="bg-emerald-950/35 hover:bg-emerald-950/50 text-white border border-white/25 font-bold px-3.5 py-2 sm:px-4 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 cursor-pointer"
+            >
+              <FileText className="w-4 h-4" />
+              <span>Text → PDF</span>
+            </button>
+
+            <label className="bg-emerald-950/35 hover:bg-emerald-950/50 text-white border border-white/25 font-bold px-3.5 py-2 sm:px-4 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 cursor-pointer">
               <input
                 type="file"
                 accept=".pdf,image/*"
@@ -438,7 +501,7 @@ export default function Documents() {
 
             <button
               onClick={() => setShowUploadModal(true)}
-              className="bg-white text-[#0A7756] hover:bg-emerald-50 font-bold px-4 py-2 sm:px-5 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 cursor-pointer"
+              className="flex-1 sm:flex-initial bg-white text-[#0A7756] hover:bg-emerald-50 font-bold px-4 py-2 sm:px-5 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 cursor-pointer"
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />
               <span>নতুন ফাইল যোগ করুন</span>
@@ -721,6 +784,85 @@ export default function Documents() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Text to PDF Modal */}
+      {showTextToPdfModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white rounded-3xl w-full max-w-lg p-6 shadow-2xl animate-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
+              <h3 className="font-bold text-lg text-slate-800 flex items-center gap-2">
+                <FileText className="w-5 h-5 text-[#0A7756]" />
+                টেক্সট থেকে PDF তৈরি করুন
+              </h3>
+              <button
+                onClick={() => setShowTextToPdfModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-xl cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleTextToPdfSubmit} className="space-y-4">
+              <div>
+                <label className="text-xs font-bold text-slate-600 block mb-1">
+                  ডকুমেন্টের শিরোনাম <span className="text-slate-400 font-normal">(ঐচ্ছিক)</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="যেমন: ছুটির আবেদনপত্র, ক্লাস নোট"
+                  value={pdfTitleInput}
+                  onChange={(e) => setPdfTitleInput(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0A7756]"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-600 block mb-1">
+                  লেখা / বিষয়বস্তু <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  placeholder="আপনার বাংলা বা ইংরেজি লেখাটি এখানে লিখুন বা পেস্ট করুন..."
+                  value={pdfTextInput}
+                  onChange={(e) => setPdfTextInput(e.target.value)}
+                  rows={7}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0A7756] leading-relaxed"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  টিপস: `# শিরোনাম`, `- বুলেট পয়েন্ট` দিলে PDF-এ সুন্দরভাবে ফরম্যাট হবে।
+                </p>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer bg-emerald-50/70 px-3 py-2.5 rounded-xl border border-emerald-200/70">
+                <input
+                  type="checkbox"
+                  checked={pdfAiCompose}
+                  onChange={(e) => setPdfAiCompose(e.target.checked)}
+                  className="rounded text-[#0A7756] focus:ring-[#0A7756]"
+                />
+                <span>AI দিয়ে বিস্তারিত লিখে তৈরি করুন (যেমন: "৩ দিনের ছুটির আবেদন")</span>
+              </label>
+
+              <div className="pt-2 border-t border-slate-100 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowTextToPdfModal(false)}
+                  className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={isGeneratingPdf}
+                  className="px-6 py-2.5 bg-[#0A7756] hover:bg-[#086146] text-white font-bold text-xs rounded-xl shadow-md transition flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {isGeneratingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                  <span>{isGeneratingPdf ? 'তৈরি হচ্ছে...' : 'PDF ডাউনলোড করুন'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

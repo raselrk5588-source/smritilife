@@ -82,6 +82,7 @@ import { handleWhatsAppPeriodCommand, looksPeriodRelated } from '../services/per
 import { handleWhatsAppPregnancyCommand, looksPregnancyRelated } from '../services/pregnancyService';
 import { detectFeatureGuide } from '../services/featureGuideService';
 import { convertBufferToWordDocx, looksPdfToWordRequest } from '../services/pdfToWordService';
+import { convertTextToPdfBuffer, extractInlineTextForPdf, looksTextToPdfRequest } from '../services/textToPdfService';
 import { detectDocumentCategory, saveFileToDisk, uploadBufferToMeta, findMatchingDocument, findMatchingDocumentWithVersion, convertEnglishDigitsToBengali, formatDocumentListMessage, calculateItemDuration, getDocumentBuffer, extractCleanDocumentTitleAndNotes, analyzeDocumentWithAI, isConsumableItem, extractNewDocumentTitle } from '../services/documentService';
 
 export interface ReminderActionState {
@@ -132,6 +133,7 @@ export const userReminderState = new Map<string, ReminderActionState>();
 export const userWishState = new Map<string, WishPendingState>();
 export const userDocPendingState = new Map<string, DocumentPendingState>();
 export const userLastMediaContext = new Map<string, { buffer: Buffer; mimeType: string; filename: string; expiresAt: number }>();
+export const userTextToPdfPendingState = new Map<string, { expiresAt: number }>();
 export const userPendingReminderState = new Map<string, PendingReminderState>();
 export const lastRescheduledReminder = new Map<string, { reminderId: string; title: string; updatedAt: number }>();
 export const userExpenseContext = new Map<string, ExpenseContextState>();
@@ -2384,6 +2386,45 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         const cleanText = (userMessage || '').trim();
 
+        // If user is in pending Text-to-PDF state waiting for body text:
+        if (userTextToPdfPendingState.has(fromNumber)) {
+          const pendingPdf = userTextToPdfPendingState.get(fromNumber)!;
+          if (Date.now() > pendingPdf.expiresAt) {
+            userTextToPdfPendingState.delete(fromNumber);
+          } else if (cleanText && !cleanText.startsWith('/')) {
+            userTextToPdfPendingState.delete(fromNumber);
+
+            if (/^(?:বাতিল|ক্যান্সেল|cancel|না|থাক|no)$/i.test(cleanText)) {
+              await sendMetaWhatsAppMessage(fromNumber, 'Text থেকে PDF তৈরির প্রক্রিয়া বাতিল করা হয়েছে।');
+              return;
+            }
+
+            const salutation = user.honorific ? ` ${user.honorific}` : '';
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `📄 ঠিক আছে${salutation}! আপনার লেখাটি সুন্দর PDF ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+            );
+
+            try {
+              const pdfRes = await convertTextToPdfBuffer({ rawInput: cleanText });
+              const sent = await sendMetaWhatsAppFile(
+                fromNumber,
+                pdfRes.buffer,
+                pdfRes.filename,
+                'application/pdf',
+                `✅ আপনার Text → PDF ফাইল প্রস্তুত${salutation}! 📄`
+              );
+              if (!sent) {
+                await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি।');
+              }
+            } catch (pdfErr: any) {
+              console.error('[WhatsAppDoc] Pending Text-to-PDF error:', pdfErr);
+              await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, লেখাটি PDF-এ রূপান্তর করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+            }
+            return;
+          }
+        }
+
         // If user had uploaded a document earlier and was asked for a title:
         if (userDocPendingState.has(fromNumber)) {
           const pending = userDocPendingState.get(fromNumber)!;
@@ -2813,6 +2854,92 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
+        // STEP 0D-2.6: Text -> PDF Conversion ("text to pdf: ...", "pdf বানাও", "আমার নোটটা pdf করে দাও")
+        if (!detectFeatureGuide(cleanText) && looksTextToPdfRequest(cleanText)) {
+          const salutation = user.honorific ? ` ${user.honorific}` : '';
+
+          // Check if user wants to convert an existing saved Note ("নোটটা pdf করো")
+          if (/(?:নোট|note)\b/i.test(cleanText) && cleanText.length < 120) {
+            const noteSearch = cleanText
+              .replace(/(?:\bpdf\b|পিডিএফ|নোটটা|নোটটি|নোট|note|কনভার্ট|রূপান্তর|বানাও|করে|দাও|করো|convert|to|kore|daw|dao|bana[ow]|আমার|amr|amar|টা|টি)/gi, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+
+            let matchedNote = null;
+            if (noteSearch && noteSearch.length >= 2) {
+              matchedNote = await Note.findOne({
+                userId: user._id,
+                title: { $regex: new RegExp(noteSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }
+              });
+            }
+            if (!matchedNote) {
+              matchedNote = await Note.findOne({ userId: user._id }).sort({ updatedAt: -1 });
+            }
+
+            if (matchedNote) {
+              await sendMetaWhatsAppMessage(fromNumber, `📄 ঠিক আছে${salutation}! আপনার *"${matchedNote.title}"* নোটটি PDF ফাইলে রূপান্তর করা হচ্ছে... ⏳`);
+              try {
+                const pdfRes = await convertTextToPdfBuffer({
+                  rawInput: matchedNote.content,
+                  explicitTitle: matchedNote.title,
+                  alreadyCleanBody: true
+                });
+                const sent = await sendMetaWhatsAppFile(
+                  fromNumber,
+                  pdfRes.buffer,
+                  pdfRes.filename,
+                  'application/pdf',
+                  `✅ আপনার "${matchedNote.title}" নোটের PDF প্রস্তুত${salutation}! 📄`
+                );
+                if (!sent) {
+                  await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি।');
+                }
+              } catch (err) {
+                console.error('[WhatsAppDoc] Note-to-PDF error:', err);
+                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, নোটটি PDF-এ রূপান্তর করা যায়নি।');
+              }
+              return;
+            }
+          }
+
+          const extracted = extractInlineTextForPdf(cleanText);
+          if (!extracted.isComposeRequest && extracted.bodyText.length < 8) {
+            userTextToPdfPendingState.set(fromNumber, { expiresAt: Date.now() + 10 * 60 * 1000 });
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `📄 অবশ্যই${salutation}! যে লেখাটি দিয়ে **PDF** বানাতে চান, সেটি এখন লিখে পাঠান।\n\n💡 *টিপস:* প্রথম লাইনে **"শিরোনাম: ..."** লিখলে সেটি PDF-এর নাম হবে।\nঅথবা শুধু লিখুন: *"চাকরির ছুটির আবেদন লিখে দাও"*`
+            );
+            return;
+          }
+
+          await sendMetaWhatsAppMessage(
+            fromNumber,
+            `📄 ঠিক আছে${salutation}! আপনার লেখাটি সুন্দর PDF ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+          );
+
+          try {
+            const pdfRes = await convertTextToPdfBuffer({
+              rawInput: extracted.bodyText,
+              explicitTitle: extracted.title,
+              alreadyCleanBody: !extracted.isComposeRequest
+            });
+            const sent = await sendMetaWhatsAppFile(
+              fromNumber,
+              pdfRes.buffer,
+              pdfRes.filename,
+              'application/pdf',
+              `✅ আপনার PDF ফাইল প্রস্তুত${salutation}! 📄`
+            );
+            if (!sent) {
+              await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+            }
+          } catch (pdfErr: any) {
+            console.error('[WhatsAppDoc] Inline Text-to-PDF error:', pdfErr);
+            await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, লেখাটি PDF-এ রূপান্তর করতে সমস্যা হয়েছে।');
+          }
+          return;
+        }
+
         // STEP 0D-3: Document List Query
         const isDocListQuery = /^(?:\/docs|\/files|ফাইলগুলো|ডকুমেন্টগুলো|সব\s*ফাইল|লিস্ট\s*ফাইল)\b/i.test(cleanText) ||
           /(?:আমার|amr|amar)?\s*(?:কি\s*কি|কোন\s*কোন|সব|সকল|list)?\s*(?:ফাইল|ডকুমেন্ট|কাগজ|প্রেসক্রিপশন|রিপোর্ট|file|doc|document)\s*(?:আছে|দেখাও|দেখান|লিস্ট|list|সব\s*দেখাও)/i.test(cleanText);
@@ -2848,6 +2975,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         const isNonDocTopic =
           looksPeriodRelated(cleanText) ||
           looksPregnancyRelated(cleanText) ||
+          looksTextToPdfRequest(cleanText) ||
           !!detectFeatureGuide(cleanText) ||
           /(?:টাকা|taka|tk|পাবো|পাব|pabo|দেবো|দিবো|debo|dibo|পাওনা|paona|pauna|pawna|দেনা|dena|ধার|dhar|বাকি|baki|উধার|udhar|খরচ|khoroch|হিসাব|\\bhisab\\b|মোট|mot|total|ওষুধ|ঔষধ|osud|osudh|medicine|রিমাইন্ডার|reminder|অ্যালার্ম|alarm|নামাজ|namaj|সেহরি|sehri|ইফতার|iftar|পিরিয়ড|পিরিয়ড|মাসিক|period|priod|peroid|oeriod|peiod|pariod|pirod|piriod|masik|mashik|menstrual|প্রেগন্যান্সি|প্রেগনেন্সি|গর্ভবতী|গর্ভাবস্থা|মাতৃত্ব|ডেলিভারি|প্রসব|কিক|pregnan|pragann|pragnan|baby\s*kick|due\s*date|trimester|mone\s*(?:korai|koriye|koraia|rekho|rakho|rakhba)|মনে\s*(?:করাই|করিয়ে|রেখো|রাখবেন)|call\s*(?:deya|dite|kora|korba|dio|diow|korte)|কল\s*(?:দেওয়া|দিতে|করতে|দিও)|phone\s*(?:deya|dite)|ফোন\s*(?:দেওয়া|দিতে)|(?:সকাল|দুপুর|বিকাল|রাত|ভোর|sokal|dupur|bikal|rat|vhor)\s*\d{1,2}|somoi|somoy|সময়|সময়ে)/i.test(cleanText);
 
@@ -3951,7 +4079,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         // If user has not chosen an honorific yet, check if they sent a direct command or just a greeting
         if (!user.honorific && !buttonId) {
-          const isExplicitCommand = looksPeriodRelated(cleanText) || looksPregnancyRelated(cleanText) || !!detectFeatureGuide(cleanText) || /ঘুম|ghum|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|উঠি|uthi|utha|uthe|uthai|তুলে|tule|তুলে দাও|তুলে দিও|ডেকে|deke|ডাকা|dake|ডাকবা|dakba|ডেকে দিও|ডেকে দাও|mnt|min|minute|মিনিট|ঘণ্টা|ghonta|ghanta|মনে|mone|রিমাইন্ডার|reminder|নোট|note|লিস্ট|list|বাজার|মিটিং|meeting|ওষুধ|medicine|উইশ|wish|কার্ড|card|রমজান|romjan|ramadan|সেহরি|সাহরি|sehri|sahari|ইফতার|iftar|পিরিয়ড|period|priod|মাসিক|প্রেগন্যান্সি|pregnancy|গর্ভবতী|কিক|kick|খরচ|khoroch|ধার|dhar/i.test(cleanText);
+          const isExplicitCommand = looksPeriodRelated(cleanText) || looksPregnancyRelated(cleanText) || looksTextToPdfRequest(cleanText) || !!detectFeatureGuide(cleanText) || /ঘুম|ghum|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|উঠি|uthi|utha|uthe|uthai|তুলে|tule|তুলে দাও|তুলে দিও|ডেকে|deke|ডাকা|dake|ডাকবা|dakba|ডেকে দিও|ডেকে দাও|mnt|min|minute|মিনিট|ঘণ্টা|ghonta|ghanta|মনে|mone|রিমাইন্ডার|reminder|নোট|note|লিস্ট|list|বাজার|মিটিং|meeting|ওষুধ|medicine|উইশ|wish|কার্ড|card|রমজান|romjan|ramadan|সেহরি|সাহরি|sehri|sahari|ইফতার|iftar|পিরিয়ড|period|priod|মাসিক|প্রেগন্যান্সি|pregnancy|গর্ভবতী|কিক|kick|খরচ|khoroch|ধার|dhar/i.test(cleanText);
 
           if (!isExplicitCommand) {
             const onboardingPrompt = `আসসালামু আলাইকুম! স্মৃতি লাইফে (Smriti Life) আপনাকে স্বাগতম। 🌸\n\nআমি আপনার সার্বক্ষণিক এআই পার্সোনাল অ্যাসিস্ট্যান্ট। আমি আপনাকে কীভাবে সম্বোধন করব? অনুগ্রহ করে নিচের যেকোনো একটি সিলেক্ট করুন বা লিখে জানান:`;
