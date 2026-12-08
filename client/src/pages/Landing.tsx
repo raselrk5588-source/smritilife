@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import { getWhatsAppBotUrl } from '../config/whatsapp';
 import { 
   Bell, 
   MessageCircle, 
@@ -238,7 +239,7 @@ export default function Landing() {
         setShowTrialModal(false);
 
         // Immediately open WhatsApp with /start smritilife so user initiates message to the agent first
-        const whatsappUrl = `https://wa.me/8801862636137?text=${encodeURIComponent('/start smritilife')}`;
+        const whatsappUrl = getWhatsAppBotUrl('/start smritilife');
         window.location.href = whatsappUrl;
       } else if (data.status === 'TRIAL_EXPIRED') {
         toast.error(data.message || 'আপনার ফ্রি ট্রায়ালের মেয়াদ শেষ হয়ে গেছে। বিকাশ দিয়ে সাবস্ক্রাইব করুন।', { id: 'trialStart', duration: 5000 });
@@ -319,7 +320,7 @@ export default function Landing() {
 
   const handleOpenWhatsApp = () => {
     setMobileMenuOpen(false);
-    const whatsappUrl = 'https://wa.me/8801862636137?text=' + encodeURIComponent('হ্যালো স্মৃতি লাইফ, আমি জানতে চাই...');
+    const whatsappUrl = getWhatsAppBotUrl('হ্যালো স্মৃতি লাইফ, আমি জানতে চাই...');
     window.open(whatsappUrl, '_blank');
   };
 

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { User, Mail, Phone, ChevronRight, CheckCircle2, ShieldCheck, MessageSquare, LayoutDashboard, Sparkles, Gift } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { fetchWithAuth } from '../utils/api';
+import { getWhatsAppBotUrl } from '../config/whatsapp';
 
 export default function CompleteProfile() {
   const navigate = useNavigate();
@@ -134,7 +135,7 @@ export default function CompleteProfile() {
           toast.success('🎉 প্রোফাইল সফল হয়েছে! WhatsApp ওপেন হচ্ছে...', { duration: 3000 });
           setIsSavedSuccess(true);
           setTimeout(() => {
-            window.location.href = `https://wa.me/8801862636137?text=${encodeURIComponent('/start smritilife')}`;
+            window.location.href = getWhatsAppBotUrl('/start smritilife');
           }, 800);
         } else if (data.status === 'TRIAL_EXPIRED') {
           toast.error(data.message || 'আপনার ৩ দিনের ফ্রি ট্রায়াল শেষ হয়ে গেছে। বিকাশ দিয়ে সাবস্ক্রাইব করুন।');
@@ -179,7 +180,7 @@ export default function CompleteProfile() {
               <div className="pt-2 space-y-3.5">
                 {/* Option 1: WhatsApp Bot */}
                 <a
-                  href={`https://wa.me/8801862636137?text=${encodeURIComponent('/start smritilife')}`}
+                  href={getWhatsAppBotUrl('/start smritilife')}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full bg-[#25D366] hover:bg-[#1ebd59] text-white font-extrabold py-4 px-6 rounded-2xl shadow-lg hover:shadow-xl transition flex items-center justify-between group cursor-pointer"

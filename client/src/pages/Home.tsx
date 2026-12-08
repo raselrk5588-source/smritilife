@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import AIAssistantModal from '../components/AIAssistantModal';
 import { useSettings } from '../contexts/SettingsContext';
 import { fetchWithAuth } from '../utils/api';
+import { getWhatsAppBotUrl } from '../config/whatsapp';
 
 export default function Home() {
   const { t } = useSettings();
@@ -309,7 +310,7 @@ export default function Home() {
             <div className="grid grid-cols-2 gap-2 sm:gap-3">
               {/* WhatsApp AI */}
               <a
-                href={`https://wa.me/8801862636137?text=${encodeURIComponent('/start smritilife')}`}
+                href={getWhatsAppBotUrl('/start smritilife')}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="bg-gradient-to-r from-[#128C7E] to-[#25D366] text-white rounded-2xl p-2.5 sm:p-3 flex items-center justify-between shadow-xs hover:shadow-md active:scale-95 transition-all group border border-white/20 select-none cursor-pointer"

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { getWhatsAppBotUrl } from '../config/whatsapp';
 import { 
   ChevronLeft, 
   ChevronRight, 
@@ -255,7 +256,7 @@ export default function Auth() {
             <div className="space-y-3.5 mb-5">
               {/* Option 1: WhatsApp AI */}
               <a
-                href={`https://wa.me/8801862636137?text=${encodeURIComponent('/start smritilife')}`}
+                href={getWhatsAppBotUrl('/start smritilife')}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full text-left p-4 rounded-2xl border-2 border-emerald-500/80 bg-gradient-to-br from-emerald-50/70 via-teal-50/30 to-white hover:from-emerald-100/70 hover:to-teal-100/50 hover:border-emerald-600 transition-all shadow-sm hover:shadow-md group flex items-start gap-3.5 relative overflow-hidden"
@@ -392,7 +393,7 @@ export default function Auth() {
                       আপনার WhatsApp-এ অনুমোদনের বাটন গেছে। সেখানে <span className="text-emerald-700 font-black">"✅ হ্যাঁ, লগইন করুন"</span> বাটনে চাপ দিলেই ব্রাউজারে স্বয়ংক্রিয়ভাবে সরাসরি লগইন হয়ে যাবে!
                     </p>
                     <a
-                      href={`https://wa.me/8801862636137?text=${encodeURIComponent(`LOGIN ${authSessionId}`)}`}
+                      href={getWhatsAppBotUrl(`LOGIN ${authSessionId}`)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center justify-center gap-2 w-full py-3 px-4 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-white text-xs sm:text-sm font-black shadow-md hover:shadow-lg transition-all transform hover:-translate-y-0.5 group"

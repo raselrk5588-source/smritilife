@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Wrench, Clock, RefreshCw, MessageCircle } from 'lucide-react';
+import { getWhatsAppBotUrl } from '../config/whatsapp';
 
 interface MaintenanceProps {
   title?: string;
@@ -93,7 +94,7 @@ export default function Maintenance({
           </button>
 
           <a
-            href="https://wa.me/8801700000000"
+            href={getWhatsAppBotUrl()}
             target="_blank"
             rel="noopener noreferrer"
             className="w-full bg-white/5 hover:bg-white/10 text-slate-300 font-semibold py-2 px-3 rounded-xl border border-white/10 text-xs flex items-center justify-center gap-1.5 transition"
