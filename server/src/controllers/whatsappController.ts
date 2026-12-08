@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import jwt from 'jsonwebtoken';
 import { Request, Response } from 'express';
 import { GoogleGenerativeAI } from '@google/generative-ai';
@@ -33,6 +34,11 @@ import {
   extractMeetingTopic
 } from '../services/meetingService';
 import { cancelAlarmRinger } from '../services/reminderScheduler';
+import {
+  synthesizeBanglaFemaleVoice,
+  sendMetaWhatsAppAudioBuffer,
+  shouldAlsoSendTextAlongsideVoice
+} from '../services/voiceReplyService';
 import { getRamadanTimes, matchDistrict, RAMADAN_DUAS, formatBanglaTime, BD_DISTRICTS } from '../services/ramadanService';
 import {
   parseExpenseInput,
@@ -1583,8 +1589,29 @@ export const sendMetaWhatsAppListMenu = async (
   return false;
 };
 
+const voiceReplyStorage = new AsyncLocalStorage<{
+  replyWithVoice: boolean;
+  targetNumber: string;
+}>();
+
 // Function to send a message via Meta API
 export const sendMetaWhatsAppMessage = async (to: string, text: string): Promise<boolean> => {
+  const voiceCtx = voiceReplyStorage.getStore();
+  if (voiceCtx?.replyWithVoice && voiceCtx.targetNumber === to && text && text.trim().length > 0) {
+    const includeText = shouldAlsoSendTextAlongsideVoice(text);
+    const synth = await synthesizeBanglaFemaleVoice(text);
+    if (synth) {
+      const audioSent = await sendMetaWhatsAppAudioBuffer(to, synth.buffer, synth.mimeType, synth.filename);
+      if (audioSent && !includeText) {
+        return true;
+      }
+      // If includeText is true (e.g. URL/long list/OTP), fall through to also send readable text alongside voice
+      if (audioSent && includeText) {
+        // Proceed below to deliver the text version as well
+      }
+    }
+  }
+
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
 
@@ -1832,6 +1859,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
       if (messages && messages.length > 0) {
         const message = messages[0];
         const fromNumber = message.from; // Sender's phone number
+        await voiceReplyStorage.run({ replyWithVoice: false, targetNumber: fromNumber }, async () => {
         
         let userMessage = '';
         let buttonId = '';
@@ -2401,6 +2429,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         if (isAudio && audioMediaId) {
           isVoiceNote = true;
+          const vStore = voiceReplyStorage.getStore();
+          if (vStore) vStore.replyWithVoice = true;
           console.log(`🎤 Received WhatsApp Voice Note from ${fromNumber}. Downloading audio bytes...`);
           const audioData = await downloadMetaAudio(audioMediaId);
           if (audioData && audioData.buffer && audioData.buffer.length > 0) {
@@ -7987,6 +8017,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             break;
           }
         }
+        });
       }
     }
   } catch (error) {

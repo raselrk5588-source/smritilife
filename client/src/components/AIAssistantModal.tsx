@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { X, Mic, MessageSquare, Calendar, Clock, BellRing, Edit, Loader2, Trash2, Send, MicOff } from 'lucide-react';
+import { X, Mic, MessageSquare, Calendar, Clock, BellRing, Edit, Loader2, Trash2, Send, MicOff, Volume2, VolumeX } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
@@ -9,12 +9,17 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
   const [liveTranscript, setLiveTranscript] = useState('');
   const [parsedData, setParsedData] = useState<any>(null);
   const [manualText, setManualText] = useState('');
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
+  const [isSpeakingReply, setIsSpeakingReply] = useState(false);
 
   const recognitionRef = useRef<any>(null);
   const latestTranscriptRef = useRef<string>('');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const isUsingMediaRecorderRef = useRef<boolean>(false);
+  const wasVoiceInputRef = useRef<boolean>(false);
+  const replyAudioRef = useRef<HTMLAudioElement | null>(null);
+  const replyAudioUrlRef = useRef<string | null>(null);
 
   // Reset state when modal opens
   useEffect(() => {
@@ -31,7 +36,73 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
     }
   }, [isOpen]);
 
+  const stopReplyAudio = () => {
+    try {
+      if (replyAudioRef.current) {
+        replyAudioRef.current.pause();
+        replyAudioRef.current = null;
+      }
+      if (replyAudioUrlRef.current) {
+        URL.revokeObjectURL(replyAudioUrlRef.current);
+        replyAudioUrlRef.current = null;
+      }
+      setIsSpeakingReply(false);
+    } catch {
+      // ignore cleanup
+    }
+  };
+
+  const playBanglaVoiceReply = async (textToSpeak: string): Promise<void> => {
+    if (!textToSpeak.trim()) return;
+    stopReplyAudio();
+    try {
+      setIsSpeakingReply(true);
+      const res = await fetch(`${import.meta.env.VITE_API_URL}/ai/tts`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({ text: textToSpeak })
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success || !json.audioBase64) {
+        setIsSpeakingReply(false);
+        return;
+      }
+
+      const binary = atob(json.audioBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: json.mimeType || 'audio/mpeg' });
+      const url = URL.createObjectURL(blob);
+      replyAudioUrlRef.current = url;
+
+      const audio = new Audio(url);
+      replyAudioRef.current = audio;
+      await new Promise<void>((resolve) => {
+        audio.onended = () => {
+          stopReplyAudio();
+          resolve();
+        };
+        audio.onerror = () => {
+          stopReplyAudio();
+          resolve();
+        };
+        audio.play().catch(() => {
+          stopReplyAudio();
+          resolve();
+        });
+      });
+    } catch {
+      stopReplyAudio();
+    }
+  };
+
   const stopAllRecording = () => {
+    stopReplyAudio();
     try {
       if (recognitionRef.current) {
         recognitionRef.current.abort?.();
@@ -69,28 +140,46 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
 
       if (data.success && data.data) {
         if (data.data.intent === 'delete_success') {
-          toast.success(data.data.message || 'সফলভাবে ডিলিট করা হয়েছে!');
+          const msg = data.data.message || 'সফলভাবে ডিলিট করা হয়েছে!';
+          toast.success(msg);
           setMode('idle');
+          if (wasVoiceInputRef.current && voiceReplyEnabled) {
+            await playBanglaVoiceReply(msg);
+          }
           setTimeout(() => {
             onClose();
             window.location.reload();
-          }, 1000);
+          }, 800);
           return;
         }
 
         if (data.data.intent === 'expense_logged') {
-          toast.success(data.data.message || 'খরচ সফলভাবে সংরক্ষণ করা হয়েছে!', { icon: '💸', duration: 4000 });
+          const msg = data.data.message || 'খরচ সফলভাবে সংরক্ষণ করা হয়েছে!';
+          toast.success(msg, { icon: '💸', duration: 4000 });
           setMode('idle');
+          if (wasVoiceInputRef.current && voiceReplyEnabled) {
+            await playBanglaVoiceReply(msg);
+          }
           setTimeout(() => {
             onClose();
             window.location.reload();
-          }, 1200);
+          }, 800);
           return;
         }
 
+        const displayContent = data.data.content || data.data.title || textToProcess;
         setParsedData(data.data);
-        setParsedText(data.data.content || data.data.title || textToProcess);
+        setParsedText(displayContent);
         setMode('parsed');
+        if (wasVoiceInputRef.current && voiceReplyEnabled) {
+          const spokenSummary =
+            data.data.intent === 'medicine_inquiry'
+              ? displayContent
+              : data.data.intent === 'create_note'
+                ? `আপনার নোট প্রস্তুত করা হয়েছে: ${displayContent}। সেভ বাটনে চাপ দিন।`
+                : `আপনার জন্য প্রস্তুত করা হয়েছে: ${displayContent}। সংরক্ষণ করতে নিচের বাটনে চাপ দিন।`;
+          playBanglaVoiceReply(spokenSummary);
+        }
       } else {
         toast.error('বুঝতে সমস্যা হয়েছে, আবার চেষ্টা করুন');
         setMode('idle');
@@ -189,6 +278,7 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
     latestTranscriptRef.current = '';
     setLiveTranscript('');
     isUsingMediaRecorderRef.current = false;
+    wasVoiceInputRef.current = true;
 
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
@@ -258,6 +348,7 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
   const handleManualSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!manualText.trim()) return;
+    wasVoiceInputRef.current = false;
     processCommand(manualText.trim());
     setManualText('');
   };
@@ -336,7 +427,20 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
         <div className="flex items-center space-x-2">
           <h1 className="text-xl font-bold text-slate-800">Smriti <span className="text-[#0A7756]">Life</span></h1>
         </div>
-        <div className="flex space-x-3">
+        <div className="flex space-x-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (isSpeakingReply) stopReplyAudio();
+              setVoiceReplyEnabled(v => !v);
+            }}
+            title={voiceReplyEnabled ? 'ভয়েস রিপ্লাই চালু আছে (বন্ধ করতে চাপুন)' : 'ভয়েস রিপ্লাই বন্ধ আছে (চালু করতে চাপুন)'}
+            className={`w-10 h-10 rounded-full flex items-center justify-center shadow-sm transition cursor-pointer ${
+              voiceReplyEnabled ? 'bg-emerald-100 text-[#0A7756]' : 'bg-white text-slate-400 hover:bg-slate-50'
+            }`}
+          >
+            {voiceReplyEnabled ? <Volume2 className={`w-5 h-5 ${isSpeakingReply ? 'animate-pulse' : ''}`} /> : <VolumeX className="w-5 h-5" />}
+          </button>
           <button onClick={onClose} className="w-10 h-10 bg-white rounded-full flex items-center justify-center shadow-sm text-slate-600 hover:bg-slate-50 transition cursor-pointer">
             <X className="w-5 h-5" />
           </button>
@@ -453,6 +557,14 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
                 আপনার কথা
               </div>
               <div className="flex space-x-2">
+                <button
+                  type="button"
+                  onClick={() => isSpeakingReply ? stopReplyAudio() : playBanglaVoiceReply(parsedText)}
+                  className="flex items-center text-[10px] font-bold text-[#0A7756] bg-emerald-50 px-3 py-1 rounded-full hover:bg-emerald-100 transition cursor-pointer"
+                >
+                  <Volume2 className={`w-3 h-3 mr-1 ${isSpeakingReply ? 'animate-pulse' : ''}`} />
+                  {isSpeakingReply ? 'থামান' : 'শুনুন'}
+                </button>
                 <button
                   onClick={() => setMode('idle')}
                   className="flex items-center text-[10px] font-bold text-red-500 bg-red-50 px-3 py-1 rounded-full hover:bg-red-100 transition cursor-pointer"

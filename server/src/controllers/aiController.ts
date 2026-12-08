@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { matchRelativeDuration, parseBengaliTime, parseRelativeDate, transcribeAudioMessage } from '../services/aiWhatsAppService';
+import { synthesizeBanglaFemaleVoice } from '../services/voiceReplyService';
 import { handleMedicineInquiry } from './whatsappController';
 import { 
   parseExpenseInput, 
@@ -398,6 +399,30 @@ export const transcribeVoice = async (req: Request, res: Response) => {
     res.json({ success: true, text });
   } catch (error: any) {
     console.error('transcribeVoice endpoint error:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const synthesizeVoiceReply = async (req: Request, res: Response) => {
+  try {
+    const { text } = req.body;
+    if (!text || typeof text !== 'string' || text.trim().length === 0) {
+      return res.status(400).json({ success: false, message: 'Text is required for TTS' });
+    }
+
+    const result = await synthesizeBanglaFemaleVoice(text);
+    if (!result) {
+      return res.status(503).json({ success: false, message: 'Voice synthesis temporarily unavailable' });
+    }
+
+    res.json({
+      success: true,
+      audioBase64: result.buffer.toString('base64'),
+      mimeType: result.mimeType,
+      engine: result.engine
+    });
+  } catch (error: any) {
+    console.error('synthesizeVoiceReply error:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 };
