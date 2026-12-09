@@ -3660,8 +3660,10 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             const newTime = `${newHours}:${newMins}`;
 
             await Reminder.findByIdAndUpdate(remId, {
+              date: dhakaNow,
               time: newTime,
-              status: 'Pending'
+              status: 'Pending',
+              $unset: { lastDispatchedDate: 1 }
             });
             userReminderState.delete(user._id.toString());
 
@@ -3846,7 +3848,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         const isWakeupAckIntent = /(?:জেগে\s*গেছি|জেগেছি|উঠেছি|উঠে\s*গেছি|উঠেগেছি|উঠে\s*পড়েছি|উঠে\s*পরছি|উঠে\s*পড়লাম|\b(?:jegechi|jege\s*gechi|uthechi|uthe\s*gechi|uthe\s*gesi|uthegechi|uthesi|uthsi|uthlam|awake|woke\s*up|wake\s*up)\b)/i.test(cleanText);
         const isYesIntent = /^(?:হ্যাঁ|হ্যা|হাঁ|হুম|জি|করেছি|করছি|হয়ে\s*গেছে|হয়েগেছে|সম্পন্ন|yes|done|completed|yep|yeah|koresi|hoise|join\s*koresi)\b/i.test(cleanText);
-        const isSnoozeIntent = /^(?:স্নুজ|snooze|৫\s*মিনিট|5\s*mnt|5\s*min|পরে\s*ডাকো|pore\s*dako)\b/i.test(cleanText);
+        const hasNewAlarmOrReminderAction = /(?:তুল(?:ে|ো|বা|বি|ুন)|ডেক(?:ে|ো)|ডাক(?:বে|বা|বি)|সেট|রাখো|কর(?:ো|বে)|(?:দিও|দাও|দিন)(?!\s*$)|মনে\s*করি|tule|tul(?:o|ba|bi)|deke|dak(?:be|ba|bi)|dio|diow|daw|dao|set|remind|wake\s*me|ghum|ঘুম)/i.test(cleanText);
+        const isSnoozeIntent = !hasNewAlarmOrReminderAction && /^(?:স্নুজ|snooze|৫\s*মিনিট(?:\s*(?:স্নুজ|পরে))?|5\s*(?:mnt|min(?:ute)?s?)(?:\s*(?:snooze|por|later))?|পরে\s*ডাকো|pore\s*dako)(?:[\s।!.]*)$/i.test(cleanText);
         const isNoIntent = /^(?:না|নো|না\s*করিনি|না\s*করি\s*নাই|করি\s*নাই|করিনি|no|nope|reschedule|kori\s*ni|hoy\s*ni|join\s*kori\s*ni)\b/i.test(cleanText);
 
         if (isWakeupAckIntent) {
@@ -3964,8 +3967,10 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           const newTime = `${newHours}:${newMins}`;
 
           await Reminder.findByIdAndUpdate(activeState.reminderId, {
+            date: dhakaNow,
             time: newTime,
-            status: 'Pending'
+            status: 'Pending',
+            $unset: { lastDispatchedDate: 1 }
           });
           userReminderState.delete(user._id.toString());
 
