@@ -10,6 +10,7 @@ import { sendMeetingPreReminder, sendMeetingFinalAlert } from './meetingService'
 import Pregnancy from '../models/Pregnancy';
 import { computePregnancyStats } from './pregnancyService';
 import { enToBnDigits } from './expenseService';
+import { triggerAwajAlarmVoiceCall } from './voiceCallService';
 
 export interface ActiveAlarmRinger {
   reminderId: string;
@@ -436,6 +437,21 @@ export const startReminderScheduler = () => {
                   nextRingAt: Date.now() + 60 * 1000, // Ring 2 fires in 60s
                   isProcessing: false
                 });
+
+                // Also place an automated Wake-up / Alarm phone call via AwajDigital
+                const callPhone = user?.mobile || senderNumber;
+                if (callPhone) {
+                  triggerAwajAlarmVoiceCall({
+                    phone: callPhone,
+                    title: reminder.title,
+                    userName: user?.name,
+                    honorific: user?.honorific,
+                    reminderId: reminder._id.toString(),
+                    isSehri
+                  }).catch(callErr => {
+                    console.warn('[ReminderScheduler] Awaj alarm call error:', callErr?.message || callErr);
+                  });
+                }
               }
 
               const buttons = isWakeup

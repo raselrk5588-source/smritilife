@@ -58,8 +58,8 @@ export const formatTextForBanglaSpeech = (rawText: string): string => {
 
   // Strip pictographic emojis & variation selectors
   text = text
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
-    .replace(/[✅❌⚠️🗑️✏️📋📊📅💰💊🚕🛒💡🛍️🎤📄📁🤝🔒🔔🌙]/g, ' ');
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
+    .replace(/[✅❌⚠️🗑️✏️📋📊📅💰💊🚕🛒💡🛍️🎤📄📁🤝🔒🔔🌙⏰⏳]/g, ' ');
 
   // Turn line breaks into sentence pauses
   text = text
