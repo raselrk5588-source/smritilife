@@ -1,4 +1,21 @@
+import mongoose from 'mongoose';
+import ErrorLog from '../models/ErrorLog';
 import { formatTextForBanglaSpeech } from './voiceReplyService';
+
+const recordVoiceCallDiagnostic = async (message: string, details?: any) => {
+  try {
+    if (mongoose.connection.readyState === 1) {
+      await ErrorLog.create({
+        source: 'Backend',
+        path: '/services/voiceCallService',
+        message,
+        stack: details ? JSON.stringify(details).slice(0, 1500) : undefined
+      });
+    }
+  } catch {
+    // non-blocking
+  }
+};
 
 const AWAJ_BASE_URL = (process.env.AWAJ_API_BASE_URL || 'https://api.awajdigital.com/api').replace(/\/+$/, '');
 const SENDER_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -121,7 +138,14 @@ export const getActiveAwajSender = async (apiToken: string, forceRefresh: boolea
     const senderVal =
       typeof activeEntry === 'string'
         ? activeEntry.trim()
-        : String(activeEntry?.sender || activeEntry?.number || activeEntry?.phone || activeEntry?.caller_id || '').trim();
+        : String(
+            activeEntry?.callingNumber ||
+              activeEntry?.sender ||
+              activeEntry?.number ||
+              activeEntry?.phone ||
+              activeEntry?.caller_id ||
+              ''
+          ).trim();
 
     if (!senderVal) {
       console.warn('[VoiceCallService] Could not extract sender field from:', JSON.stringify(activeEntry));
@@ -147,18 +171,22 @@ export const triggerAwajAlarmVoiceCall = async (
 ): Promise<AlarmVoiceCallResult> => {
   const apiToken = (process.env.AWAJ_API_TOKEN || '').trim();
   if (!apiToken) {
+    console.warn('[VoiceCallService] Skipping voice call - AWAJ_API_TOKEN is missing in server .env');
+    await recordVoiceCallDiagnostic('AwajDigital alarm voice call skipped: AWAJ_API_TOKEN is missing in .env');
     return { success: false, reason: 'missing_api_token' };
   }
 
   const recipient = normalizeBDCallNumber(params.phone);
   if (!recipient) {
     console.warn(`[VoiceCallService] Skipping voice call - invalid BD number: ${params.phone}`);
+    await recordVoiceCallDiagnostic(`AwajDigital alarm voice call skipped: invalid BD phone (${params.phone})`);
     return { success: false, reason: 'invalid_phone' };
   }
 
   const sender = await getActiveAwajSender(apiToken);
   if (!sender) {
     console.warn('[VoiceCallService] Skipping voice call - no active sender found.');
+    await recordVoiceCallDiagnostic('AwajDigital alarm voice call skipped: no active callingNumber returned by GET /api/senders');
     return { success: false, reason: 'no_active_sender' };
   }
 
@@ -169,20 +197,10 @@ export const triggerAwajAlarmVoiceCall = async (
     isSehri: params.isSehri
   });
 
-  const requestId = `smriti_alarm_${params.reminderId || 'adhoc'}_${Date.now()}`;
+  const rawReqId = `smriti_alarm_${params.reminderId || 'adhoc'}_${Date.now()}`;
+  const requestId = rawReqId.length >= 16 ? rawReqId : rawReqId.padEnd(16, '0');
 
-  const sendDirectTtsRequest = async (useTextsArray: boolean) => {
-    const payload: Record<string, any> = {
-      request_id: requestId,
-      sender,
-      phone_numbers: [recipient]
-    };
-    if (useTextsArray) {
-      payload.texts = [scriptText];
-    } else {
-      payload.text = scriptText;
-    }
-
+  try {
     const res = await fetch(`${AWAJ_BASE_URL}/broadcasts/direct-tts`, {
       method: 'POST',
       headers: {
@@ -190,35 +208,31 @@ export const triggerAwajAlarmVoiceCall = async (
         Accept: 'application/json',
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        request_id: requestId,
+        sender,
+        phone_numbers: [recipient],
+        texts: [scriptText]
+      }),
       signal: AbortSignal.timeout(12000)
     });
 
     const data = (await res.json().catch(() => ({}))) as any;
-    return { ok: res.ok, status: res.status, data };
-  };
 
-  try {
-    let attempt = await sendDirectTtsRequest(false);
-
-    // Retry with `texts` array if API validation specifically expects `texts`
-    if (!attempt.ok && attempt.status === 422 && JSON.stringify(attempt.data || {}).includes('texts')) {
-      attempt = await sendDirectTtsRequest(true);
-    }
-
-    if (!attempt.ok) {
+    if (!res.ok) {
       console.warn(
-        `[VoiceCallService] Awaj direct-tts failed (${attempt.status}) for ${recipient}:`,
-        JSON.stringify(attempt.data)
+        `[VoiceCallService] Awaj direct-tts failed (${res.status}) for ${recipient}:`,
+        JSON.stringify(data)
       );
+      await recordVoiceCallDiagnostic(`AwajDigital direct-tts failed (${res.status}) for ${recipient}`, data);
       return {
         success: false,
         sender,
         recipient,
         requestId,
         scriptText,
-        reason: `http_${attempt.status}`,
-        responseData: attempt.data
+        reason: `http_${res.status}`,
+        responseData: data
       };
     }
 
@@ -229,10 +243,11 @@ export const triggerAwajAlarmVoiceCall = async (
       recipient,
       requestId,
       scriptText,
-      responseData: attempt.data
+      responseData: data
     };
   } catch (err: any) {
     console.error(`[VoiceCallService] Awaj direct-tts exception for ${recipient}:`, err?.message || err);
+    await recordVoiceCallDiagnostic(`AwajDigital direct-tts exception for ${recipient}: ${err?.message || err}`);
     return {
       success: false,
       sender,
