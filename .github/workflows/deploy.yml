@@ -32,6 +32,7 @@ jobs:
             
             # Create .env.production for client so Vite can pick up VITE_API_URL during build
             echo "VITE_API_URL=https://smritilife.com/api" > client/.env.production
+            echo "VITE_WHATSAPP_BOT_NUMBER=8801897448722" >> client/.env.production
 
             # Create .env for server
             echo "PORT=5000" > server/.env
@@ -44,6 +45,7 @@ jobs:
             echo "WHATSAPP_PHONE_NUMBER_ID=${{ secrets.WHATSAPP_PHONE_NUMBER_ID }}" >> server/.env
             echo "WHATSAPP_BUSINESS_ACCOUNT_ID=${{ secrets.WHATSAPP_BUSINESS_ACCOUNT_ID }}" >> server/.env
             echo "WHATSAPP_ACCESS_TOKEN=${{ secrets.WHATSAPP_ACCESS_TOKEN }}" >> server/.env
+            echo "AWAJ_API_TOKEN=${{ secrets.AWAJ_API_TOKEN }}" >> server/.env
             echo "WHATSAPP_VERIFY_TOKEN=smriti_whatsapp_verify_token_2026" >> server/.env
             echo "MESSENGER_VERIFY_TOKEN=smriti_messenger_webhook_2026" >> server/.env
             echo "META_APP_ID=2191632625092747" >> server/.env
