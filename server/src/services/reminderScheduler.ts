@@ -881,6 +881,20 @@ export const startReminderScheduler = () => {
             isProcessing: false
           });
 
+          const sehriCallPhone = u.mobile || targetNumber;
+          if (sehriCallPhone) {
+            triggerAwajAlarmVoiceCall({
+              phone: sehriCallPhone,
+              title: sehriRem.title,
+              userName: u.name,
+              honorific: u.honorific,
+              reminderId: sehriRem._id.toString(),
+              isSehri: true
+            }).catch(callErr => {
+              console.warn('[RamadanScheduler] Awaj Sehri call error:', callErr?.message || callErr);
+            });
+          }
+
           const sent = await sendMetaWhatsAppButtons(targetNumber, alertBody, buttons);
           if (!sent) {
             await sendWhatsAppAlert(targetNumber, `${alertBody}\n\n👉 ঘুম ভাঙলে লিখুন: "জেগে গেছি" বা "উঠেছি"`);

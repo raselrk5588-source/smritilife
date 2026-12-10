@@ -4394,7 +4394,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // --- 1.3. Setting Islamic Reminders (Sehri, Iftar, 5-Waqt Namaz / Specific Prayer) ---
-        const hasReminderIntent = /(?:রিমাইন্ডার|reminder|মনে\s*করিয়ে|ডাকবে|ডাকবা|তুলে\s*দিও|তুলে\s*দেও|তুলে\s*দাও|ডেকে\s*দিও|ডেকে\s*দাও|অ্যালার্ম|alarm|alert|দেও|দাও|\b(?:dio|daw|wake)\b|উঠা)/i.test(cleanText);
+        const hasReminderIntent = /(?:রিমাইন্ডার|reminder|মনে\s*করিয়ে|ডাকবে|ডাকবা|ডাকবি|তুলে\s*দিও|তুলে\s*দেও|তুলে\s*দাও|ডেকে\s*দিও|ডেকে\s*দাও|অ্যালার্ম|alarm|alert|দেও|দাও|দিন|উঠা|উঠিয়ে|\b(?:dio|diow|diyo|daw|dao|wake|tule|deke|dakbe|dakba|dakbi|utha|uthai|utho|ghum|call|set)\b|কল)/i.test(cleanText);
         const mentionsSehri = sehriPattern.test(cleanText);
         const mentionsIftar = iftarPattern.test(cleanText);
         const mentionsPrayer = prayerPattern.test(cleanText);
@@ -4661,9 +4661,9 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // 3. Sehri Time Query
-        const isSehriQuery = /(?:সেহরি|সাহরি|sehri|sahari)\s*(?:কখন|কবে|time|সময়|somoy|koytay|kobe|শেষ|sesh)/i.test(cleanText) ||
-                             /(?:সেহরির\s*সময়|sehri\s*time|সেহরি\s*কখন|সাহরি\s*কখন)/i.test(cleanText);
-        if (isSehriQuery && !cleanText.match(/তুলে|ডেকে|দেও|দাও|dio|daw|ডাকবা|উঠা|alarm|অ্যালার্ম/i)) {
+        const isSehriQuery = /(?:সেহরি|সাহরি|সেহেরি|সাহেরি|\b(?:sehri|sahari|seheri|saheri)\b)\s*(?:কখন|কবে|time|সময়|somoy|koytay|kobe|শেষ|sesh)/i.test(cleanText) ||
+                             /(?:সেহরির\s*সময়|সেহেরির\s*সময়|sehri\s*time|seheri\s*time|সেহরি\s*কখন|সাহরি\s*কখন)/i.test(cleanText);
+        if (isSehriQuery && !cleanText.match(/তুলে|ডেকে|ডাকবে|ডাকবা|দেও|দাও|উঠা|alarm|অ্যালার্ম|\b(?:dio|diow|diyo|daw|dao|tule|deke|dakbe|dakba|dakbi|utha|wake|call)\b|কল/i)) {
           const userDist = user.district || 'Dhaka';
           const times = getRamadanTimes(userDist);
 
