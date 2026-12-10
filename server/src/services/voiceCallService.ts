@@ -30,6 +30,8 @@ export interface AlarmVoiceCallParams {
   reminderId?: string;
   isSehri?: boolean;
   isMeeting?: boolean;
+  isWakeup?: boolean;
+  category?: string;
 }
 
 export interface AlarmVoiceCallResult {
@@ -72,6 +74,8 @@ export const buildAlarmVoiceScript = (params: {
   honorific?: string;
   isSehri?: boolean;
   isMeeting?: boolean;
+  isWakeup?: boolean;
+  category?: string;
 }): string => {
   const salutationRaw = params.honorific || (params.userName ? params.userName.trim().split(/\s+/)[0] : '');
   const cleanSalutation = formatTextForBanglaSpeech(salutationRaw);
@@ -90,11 +94,22 @@ export const buildAlarmVoiceScript = (params: {
       : `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার মিটিং রিমাইন্ডার কল। এখন আপনার নির্ধারিত মিটিংয়ের সময় হয়েছে। ধন্যবাদ।`;
   }
 
-  if (cleanTitle && !genericWakeupOnly) {
-    return `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার ঘুম ভাঙানোর অ্যালার্ম কল। আপনার রিমাইন্ডার হলো, ${cleanTitle}। দয়া করে এখনই ঘুম থেকে উঠুন। ধন্যবাদ।`;
+  if (params.category === 'medicine') {
+    return cleanTitle
+      ? `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার ওষুধ খাওয়ার রিমাইন্ডার কল। এখন আপনার ${cleanTitle} খাওয়ার সময় হয়েছে। সুস্থ থাকতে সময়মতো ওষুধ খেয়ে নিন। ধন্যবাদ।`
+      : `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার ওষুধ খাওয়ার রিমাইন্ডার কল। এখন আপনার ওষুধ খাওয়ার নির্ধারিত সময় হয়েছে। ধন্যবাদ।`;
   }
 
-  return `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার ঘুম ভাঙানোর অ্যালার্ম কল। নির্ধারিত সময় হয়েছে, অনুগ্রহ করে এখনই ঘুম থেকে উঠুন। ধন্যবাদ।`;
+  if (params.isWakeup) {
+    if (cleanTitle && !genericWakeupOnly) {
+      return `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার ঘুম ভাঙানোর অ্যালার্ম কল। আপনার রিমাইন্ডার হলো, ${cleanTitle}। দয়া করে এখনই ঘুম থেকে উঠুন। ধন্যবাদ।`;
+    }
+    return `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার ঘুম ভাঙানোর অ্যালার্ম কল। নির্ধারিত সময় হয়েছে, অনুগ্রহ করে এখনই ঘুম থেকে উঠুন। ধন্যবাদ।`;
+  }
+
+  return cleanTitle
+    ? `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার রিমাইন্ডার কল। আপনার নির্ধারিত কাজ, ${cleanTitle}, করার সময় হয়েছে। দয়া করে বিষয়টি খেয়াল রাখুন। ধন্যবাদ।`
+    : `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার রিমাইন্ডার কল। আপনার নির্ধারিত কাজের সময় হয়েছে। দয়া করে বিষয়টি খেয়াল রাখুন। ধন্যবাদ।`;
 };
 
 /**
@@ -203,7 +218,9 @@ export const triggerAwajAlarmVoiceCall = async (
     userName: params.userName,
     honorific: params.honorific,
     isSehri: params.isSehri,
-    isMeeting: params.isMeeting
+    isMeeting: params.isMeeting,
+    isWakeup: params.isWakeup,
+    category: params.category
   });
 
   const rawReqId = `smriti_alarm_${params.reminderId || 'adhoc'}_${Date.now()}`;

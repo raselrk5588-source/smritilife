@@ -37,6 +37,7 @@ export interface PendingFinalCallCheck {
   honorific?: string;
   title: string;
   isMeeting: boolean;
+  category?: string;
   triggerCallAt: number;
   isProcessing?: boolean;
 }
@@ -487,8 +488,9 @@ export const startReminderScheduler = () => {
                   awaitingFinalCall: false,
                   isProcessing: false
                 });
-              } else if (reminder.category === 'meeting' || (reminder.preReminderMinutes || 0) > 0) {
-                // For meetings/critical reminders: after final reminder on WhatsApp, wait 60s; call ONLY if user doesn't respond
+              } else {
+                // For ALL other reminders (meetings, general reminders, medicine, bills, etc.):
+                // after final reminder on WhatsApp, wait 60s; call ONLY if user doesn't respond
                 if (callPhone) {
                   pendingFinalCallChecks.set(reminder._id.toString(), {
                     reminderId: reminder._id.toString(),
@@ -498,7 +500,8 @@ export const startReminderScheduler = () => {
                     userName: user?.name,
                     honorific: user?.honorific,
                     title: reminder.title,
-                    isMeeting: reminder.category === 'meeting',
+                    isMeeting: reminder.category === 'meeting' || !!reminder.isMeeting,
+                    category: reminder.category,
                     triggerCallAt: Date.now() + 60 * 1000,
                     isProcessing: false
                   });
@@ -783,7 +786,8 @@ export const startReminderScheduler = () => {
                 userName: ringer.userName,
                 honorific: ringer.honorific,
                 reminderId: ringer.reminderId,
-                isSehri: ringer.isSehri
+                isSehri: ringer.isSehri,
+                isWakeup: true
               }).catch(callErr => {
                 console.warn('[AlarmRinger] Post-final Awaj call error:', callErr?.message || callErr);
               });
@@ -863,7 +867,8 @@ export const startReminderScheduler = () => {
               userName: pending.userName,
               honorific: pending.honorific,
               reminderId: pending.reminderId,
-              isMeeting: pending.isMeeting
+              isMeeting: pending.isMeeting,
+              category: pending.category
             }).catch(callErr => {
               console.warn('[ReminderScheduler] Post-final meeting call error:', callErr?.message || callErr);
             });
