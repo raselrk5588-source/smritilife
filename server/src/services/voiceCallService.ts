@@ -29,6 +29,7 @@ export interface AlarmVoiceCallParams {
   honorific?: string;
   reminderId?: string;
   isSehri?: boolean;
+  isMeeting?: boolean;
 }
 
 export interface AlarmVoiceCallResult {
@@ -70,16 +71,23 @@ export const buildAlarmVoiceScript = (params: {
   userName?: string;
   honorific?: string;
   isSehri?: boolean;
+  isMeeting?: boolean;
 }): string => {
   const salutationRaw = params.honorific || (params.userName ? params.userName.trim().split(/\s+/)[0] : '');
   const cleanSalutation = formatTextForBanglaSpeech(salutationRaw);
   const salutationClause = cleanSalutation ? ` ${cleanSalutation}` : '';
 
   const cleanTitle = formatTextForBanglaSpeech(params.title || '');
-  const genericWakeupOnly = /^(?:ঘুম\s*ভাঙানো|wake\s*up|alarm|অ্যালার্ম|সেহরি|sehri|রিমাইন্ডার)$/i.test(cleanTitle);
+  const genericWakeupOnly = /^(?:ঘুম\s*থেকে\s*ওঠা(?:\s*\(?ওয়েক[\s-]*আপ\s*অ্যালার্ম\)?)?|ওয়েক[\s-]*আপ\s*অ্যালার্ম|ঘুম\s*ভাঙানো|wake\s*up|alarm|অ্যালার্ম|সেহরি|sehri|রিমাইন্ডার)$/i.test(cleanTitle);
 
   if (params.isSehri) {
     return `আসসালামু আলাইকুম${salutationClause}। আমি স্মৃতি লাইফ থেকে বলছি। এখন আপনার সেহরির ওয়েক আপ অ্যালার্ম। রোজা রাখার প্রস্তুতির জন্য দয়া করে এখনই ঘুম থেকে উঠুন। ধন্যবাদ।`;
+  }
+
+  if (params.isMeeting) {
+    return cleanTitle
+      ? `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার মিটিং রিমাইন্ডার কল। আপনার এখন মিটিং রয়েছে, ${cleanTitle}। দয়া করে মিটিংয়ের প্রস্তুতি নিন। ধন্যবাদ।`
+      : `আসসালামু আলাইকুম${salutationClause}। স্মৃতি লাইফ থেকে আপনার মিটিং রিমাইন্ডার কল। এখন আপনার নির্ধারিত মিটিংয়ের সময় হয়েছে। ধন্যবাদ।`;
   }
 
   if (cleanTitle && !genericWakeupOnly) {
@@ -194,7 +202,8 @@ export const triggerAwajAlarmVoiceCall = async (
     title: params.title,
     userName: params.userName,
     honorific: params.honorific,
-    isSehri: params.isSehri
+    isSehri: params.isSehri,
+    isMeeting: params.isMeeting
   });
 
   const rawReqId = `smriti_alarm_${params.reminderId || 'adhoc'}_${Date.now()}`;

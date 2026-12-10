@@ -16,15 +16,47 @@ export interface ActiveAlarmRinger {
   reminderId: string;
   userId: string;
   phone: string;
+  callPhone?: string;
+  userName?: string;
+  honorific?: string;
   title: string;
   isSehri: boolean;
   ringCount: number;
   maxRings: number;
   nextRingAt: number;
+  awaitingFinalCall?: boolean;
+  isProcessing?: boolean;
+}
+
+export interface PendingFinalCallCheck {
+  reminderId: string;
+  userId: string;
+  phone: string;
+  callPhone: string;
+  userName?: string;
+  honorific?: string;
+  title: string;
+  isMeeting: boolean;
+  triggerCallAt: number;
   isProcessing?: boolean;
 }
 
 export const activeAlarmRingers = new Map<string, ActiveAlarmRinger>();
+export const pendingFinalCallChecks = new Map<string, PendingFinalCallCheck>();
+
+export const hasActiveAlarmOrCall = (idOrPhone: string): boolean => {
+  for (const val of activeAlarmRingers.values()) {
+    if (val.reminderId === idOrPhone || val.userId === idOrPhone || val.phone === idOrPhone || val.callPhone === idOrPhone) {
+      return true;
+    }
+  }
+  for (const val of pendingFinalCallChecks.values()) {
+    if (val.reminderId === idOrPhone || val.userId === idOrPhone || val.phone === idOrPhone || val.callPhone === idOrPhone) {
+      return true;
+    }
+  }
+  return false;
+};
 
 export const cancelAlarmRinger = (idOrPhone: string) => {
   for (const [key, val] of activeAlarmRingers.entries()) {
@@ -32,10 +64,23 @@ export const cancelAlarmRinger = (idOrPhone: string) => {
       val.reminderId === idOrPhone ||
       val.userId === idOrPhone ||
       val.phone === idOrPhone ||
+      val.callPhone === idOrPhone ||
       key === idOrPhone
     ) {
       activeAlarmRingers.delete(key);
-      console.log(`[AlarmRinger] Alarm ringer stopped for reminder ${val.reminderId} / user ${val.userId} / phone ${val.phone}`);
+      console.log(`[AlarmRinger] Alarm ringer & pending voice call cancelled for reminder ${val.reminderId} / user ${val.userId}`);
+    }
+  }
+  for (const [key, val] of pendingFinalCallChecks.entries()) {
+    if (
+      val.reminderId === idOrPhone ||
+      val.userId === idOrPhone ||
+      val.phone === idOrPhone ||
+      val.callPhone === idOrPhone ||
+      key === idOrPhone
+    ) {
+      pendingFinalCallChecks.delete(key);
+      console.log(`[AlarmRinger] Pending final-reminder call cancelled (user responded) for reminder ${val.reminderId} / user ${val.userId}`);
     }
   }
 };
@@ -423,33 +468,39 @@ export const startReminderScheduler = () => {
                 expiresAt: Date.now() + 4 * 60 * 60 * 1000
               });
 
-              // Register multi-ring loop for Wake-up / Sehri alarms (rings every 60s up to 3 times if no reply)
+              // Register multi-ring loop for Wake-up / Sehri alarms (rings every 60s up to 3 times; calls ONLY if user still doesn't respond after Final Ring 3)
+              const callPhone = user?.mobile || senderNumber;
               if (isWakeup) {
                 cancelAlarmRinger(reminder.userId.toString());
                 activeAlarmRingers.set(reminder._id.toString(), {
                   reminderId: reminder._id.toString(),
                   userId: reminder.userId.toString(),
                   phone: senderNumber,
+                  callPhone,
+                  userName: user?.name,
+                  honorific: user?.honorific,
                   title: reminder.title,
                   isSehri,
                   ringCount: 1,
                   maxRings: 3,
                   nextRingAt: Date.now() + 60 * 1000, // Ring 2 fires in 60s
+                  awaitingFinalCall: false,
                   isProcessing: false
                 });
-
-                // Also place an automated Wake-up / Alarm phone call via AwajDigital
-                const callPhone = user?.mobile || senderNumber;
+              } else if (reminder.category === 'meeting' || (reminder.preReminderMinutes || 0) > 0) {
+                // For meetings/critical reminders: after final reminder on WhatsApp, wait 60s; call ONLY if user doesn't respond
                 if (callPhone) {
-                  triggerAwajAlarmVoiceCall({
-                    phone: callPhone,
-                    title: reminder.title,
+                  pendingFinalCallChecks.set(reminder._id.toString(), {
+                    reminderId: reminder._id.toString(),
+                    userId: reminder.userId.toString(),
+                    phone: senderNumber,
+                    callPhone,
                     userName: user?.name,
                     honorific: user?.honorific,
-                    reminderId: reminder._id.toString(),
-                    isSehri
-                  }).catch(callErr => {
-                    console.warn('[ReminderScheduler] Awaj alarm call error:', callErr?.message || callErr);
+                    title: reminder.title,
+                    isMeeting: reminder.category === 'meeting',
+                    triggerCallAt: Date.now() + 60 * 1000,
+                    isProcessing: false
                   });
                 }
               }
@@ -699,58 +750,70 @@ export const startReminderScheduler = () => {
     }
   };
 
-  // Urgent ringer loop: Fires Ring 2 and Ring 3 (max 3 rings total) for unanswered wake-up / Sehri alarms
+  // Urgent ringer loop: Fires Ring 2 and Final Ring 3; calls ONLY if user did not respond after Final Reminder!
   const checkAndFireAlarmRingers = async () => {
     if (mongoose.connection.readyState !== 1) return;
-    if (activeAlarmRingers.size === 0) return;
 
     const now = Date.now();
+
+    // A. Wake-up / Sehri multi-ring escalation -> Voice call only if NO response after Final Ring 3
     for (const [remId, ringer] of activeAlarmRingers.entries()) {
-      // 1. Guard against concurrent processing by interval ticks
       if (ringer.isProcessing) continue;
 
-      // 2. Strict cap: maximum 3 rings total! Never exceed 3!
-      if (ringer.ringCount >= (ringer.maxRings || 3)) {
-        activeAlarmRingers.delete(remId);
-        continue;
-      }
-
       if (now >= ringer.nextRingAt) {
-        // Immediately acquire lock and advance nextRingAt so overlapping ticks cannot touch it
         ringer.isProcessing = true;
-        ringer.nextRingAt = now + 60 * 1000;
 
         try {
-          // Verify reminder status in database
+          // Verify reminder status in database (if user already responded -> Completed/Cancelled/Pending-snoozed, abort!)
           const reminder = await Reminder.findById(ringer.reminderId);
           if (!reminder || reminder.status === 'Completed' || reminder.status === 'Cancelled') {
             activeAlarmRingers.delete(remId);
             continue;
           }
 
-          // Increment ring count (Ring 1 was initial dispatch, so next is 2, then 3)
-          ringer.ringCount += 1;
-          const currentRing = ringer.ringCount;
-          const totalRings = ringer.maxRings || 3;
+          // Phase 2: 60s elapsed AFTER Final Ring 3 and user STILL has not responded -> place AwajDigital call!
+          if (ringer.awaitingFinalCall) {
+            activeAlarmRingers.delete(remId);
+            await Reminder.findByIdAndUpdate(ringer.reminderId, { status: 'Snoozed' });
+            const targetCallPhone = ringer.callPhone || ringer.phone;
+            if (targetCallPhone) {
+              triggerAwajAlarmVoiceCall({
+                phone: targetCallPhone,
+                title: ringer.title,
+                userName: ringer.userName,
+                honorific: ringer.honorific,
+                reminderId: ringer.reminderId,
+                isSehri: ringer.isSehri
+              }).catch(callErr => {
+                console.warn('[AlarmRinger] Post-final Awaj call error:', callErr?.message || callErr);
+              });
+            }
+            console.log(`📞 [AlarmRinger] User did not respond after Final Ring 3 -> Triggered Awaj voice call for reminder ${ringer.reminderId}`);
+            continue;
+          }
 
-          // Double check cap: If somehow already passed max rings, terminate!
-          if (currentRing > totalRings) {
+          // Phase 1: Dispatch Ring 2 and Final Ring 3
+          if (ringer.ringCount >= (ringer.maxRings || 3)) {
             activeAlarmRingers.delete(remId);
             continue;
           }
+
+          ringer.ringCount += 1;
+          const currentRing = ringer.ringCount;
+          const totalRings = ringer.maxRings || 3;
 
           let ringMsg = '';
           if (ringer.isSehri) {
             if (currentRing === 2) {
               ringMsg = `🚨🌙 (রিং ২/৩) সেহরির অ্যালার্ম! ঘুম ভাঙার সময় হয়ে গেছে! সেহরির শেষ সময় আর বেশি বাকি নেই! ⏰⏰\n\n📌 বিষয়: ${ringer.title}\nঅনুগ্রহ করে এখনই বিছানা ছাড়ুন ও খাবার গ্রহণ করুন! 🤲`;
             } else {
-              ringMsg = `🚨🚨🚨 (চূড়ান্ত রিং ৩/৩) সেহরির চূড়ান্ত অ্যালার্ম! আপনি এখনও ঘুম থেকে ওঠেননি! ⏰📢\n\nসময় দ্রুত শেষ হচ্ছে, এখনই সেহরি খেয়ে রোজা রাখুন! 🌙`;
+              ringMsg = `🚨🚨🚨 (চূড়ান্ত রিং ৩/৩) সেহরির চূড়ান্ত অ্যালার্ম! আপনি এখনও ঘুম থেকে ওঠেননি! ⏰📢\n\nসময় দ্রুত শেষ হচ্ছে, এখনই সেহরি খেয়ে রোজা রাখুন! 🌙\n\n⏳ ১ মিনিটের মধ্যে সাড়া না দিলে আপনার ফোনে অ্যালার্ম কল যাবে 📞`;
             }
           } else {
             if (currentRing === 2) {
               ringMsg = `🚨🔔 (রিং ২/৩) ওয়েক-আপ অ্যালার্ম! ঘুম থেকে ওঠার জরুরি সংকেত! ⏰⏰\n\n📌 বিষয়: ${ringer.title}\nঅনুগ্রহ করে জেগে উঠুন!`;
             } else {
-              ringMsg = `🚨🚨🚨 (চূড়ান্ত রিং ৩/৩) চূড়ান্ত ওয়েক-আপ সংকেত! আপনার গুরুত্বপূর্ণ কাজ অপেক্ষা করছে, আর দেরি না করে এখনই উঠে পড়ুন! ☀️`;
+              ringMsg = `🚨🚨🚨 (চূড়ান্ত রিং ৩/৩) চূড়ান্ত ওয়েক-আপ সংকেত! আপনার গুরুত্বপূর্ণ কাজ অপেক্ষা করছে, আর দেরি না করে এখনই উঠে পড়ুন! ☀️\n\n⏳ ১ মিনিটের মধ্যে সাড়া না দিলে আপনার ফোনে অ্যালার্ম কল যাবে 📞`;
             }
           }
 
@@ -766,11 +829,10 @@ export const startReminderScheduler = () => {
 
           console.log(`🔔 [AlarmRinger] Dispatched ring ${currentRing}/${totalRings} for reminder ${ringer.reminderId} to ${ringer.phone}`);
 
-          // If reached final ring (3), permanently delete and ensure reminder is Snoozed so it won't ring again
           if (currentRing >= totalRings) {
-            activeAlarmRingers.delete(remId);
-            await Reminder.findByIdAndUpdate(ringer.reminderId, { status: 'Snoozed' });
-            console.log(`🛑 [AlarmRinger] Finished all ${totalRings} rings for reminder ${ringer.reminderId}. Ringer terminated.`);
+            // Reached Final Ring (3/3): give user 60s window to respond; if no reply, call fires!
+            ringer.awaitingFinalCall = true;
+            ringer.nextRingAt = Date.now() + 60 * 1000;
           } else {
             ringer.nextRingAt = Date.now() + 60 * 1000; // Next ring in 60s
           }
@@ -779,6 +841,39 @@ export const startReminderScheduler = () => {
           activeAlarmRingers.delete(remId);
         } finally {
           ringer.isProcessing = false;
+        }
+      }
+    }
+
+    // B. Meeting / Critical Final-Reminder escalation -> Call ONLY if no response within 60s
+    for (const [remId, pending] of pendingFinalCallChecks.entries()) {
+      if (pending.isProcessing) continue;
+      if (now >= pending.triggerCallAt) {
+        pending.isProcessing = true;
+        try {
+          pendingFinalCallChecks.delete(remId);
+          const reminder = await Reminder.findById(pending.reminderId);
+          if (!reminder || reminder.status === 'Completed' || reminder.status === 'Cancelled') {
+            continue;
+          }
+          if (pending.callPhone) {
+            triggerAwajAlarmVoiceCall({
+              phone: pending.callPhone,
+              title: pending.title,
+              userName: pending.userName,
+              honorific: pending.honorific,
+              reminderId: pending.reminderId,
+              isMeeting: pending.isMeeting
+            }).catch(callErr => {
+              console.warn('[ReminderScheduler] Post-final meeting call error:', callErr?.message || callErr);
+            });
+            console.log(`📞 [ReminderScheduler] No response to final reminder -> Triggered Awaj voice call for "${pending.title}" (${pending.reminderId})`);
+          }
+        } catch (err) {
+          console.error(`[ReminderScheduler] Error checking pending call ${remId}:`, err);
+          pendingFinalCallChecks.delete(remId);
+        } finally {
+          pending.isProcessing = false;
         }
       }
     }
@@ -873,27 +968,17 @@ export const startReminderScheduler = () => {
             reminderId: sehriRem._id.toString(),
             userId: u._id.toString(),
             phone: targetNumber,
+            callPhone: u.mobile || targetNumber,
+            userName: u.name,
+            honorific: u.honorific,
             title: sehriRem.title,
             isSehri: true,
             ringCount: 1,
             maxRings: 3,
             nextRingAt: Date.now() + 60 * 1000, // Ring 2 fires in 60s
+            awaitingFinalCall: false,
             isProcessing: false
           });
-
-          const sehriCallPhone = u.mobile || targetNumber;
-          if (sehriCallPhone) {
-            triggerAwajAlarmVoiceCall({
-              phone: sehriCallPhone,
-              title: sehriRem.title,
-              userName: u.name,
-              honorific: u.honorific,
-              reminderId: sehriRem._id.toString(),
-              isSehri: true
-            }).catch(callErr => {
-              console.warn('[RamadanScheduler] Awaj Sehri call error:', callErr?.message || callErr);
-            });
-          }
 
           const sent = await sendMetaWhatsAppButtons(targetNumber, alertBody, buttons);
           if (!sent) {

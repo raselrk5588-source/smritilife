@@ -33,7 +33,7 @@ import {
   parseMeetingIntent,
   extractMeetingTopic
 } from '../services/meetingService';
-import { cancelAlarmRinger } from '../services/reminderScheduler';
+import { cancelAlarmRinger, hasActiveAlarmOrCall } from '../services/reminderScheduler';
 import {
   synthesizeBanglaFemaleVoice,
   sendMetaWhatsAppAudioBuffer,
@@ -2181,6 +2181,14 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           User.updateOne({ _id: user._id }, { $set: { lastActiveAt: new Date() } }).catch(() => {});
         }
 
+        // Any WhatsApp response (text, voice, or button click) cancels active alarm repeat ringers
+        // and any pending post-final-reminder AwajDigital phone call escalation.
+        if (hasActiveAlarmOrCall(user._id.toString()) || hasActiveAlarmOrCall(fromNumber)) {
+          cancelAlarmRinger(user._id.toString());
+          cancelAlarmRinger(fromNumber);
+          console.log(`🔕 Pending alarm/final-call check cancelled on user WhatsApp response (${fromNumber})`);
+        }
+
         // --- STEP 0A: Handle WhatsApp Shared Contact Card (vCard) ---
         if (message.type === 'contacts' && message.contacts && message.contacts.length > 0) {
           const c = message.contacts[0];
@@ -3647,6 +3655,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         if (buttonId.startsWith('rem_reschedule_')) {
           const remId = buttonId.replace('rem_reschedule_', '');
           cancelAlarmRinger(remId);
+          cancelAlarmRinger(user._id.toString());
+          cancelAlarmRinger(fromNumber);
           const reminder = await Reminder.findById(remId);
 
           const isWakeup = reminder?.category === 'wakeup' || reminder?.category === 'alarm' || !!reminder?.isAlarm;
