@@ -19,6 +19,7 @@ import {
 import toast from 'react-hot-toast';
 import { fetchWithAuth } from '../utils/api';
 import { useSettings } from '../contexts/SettingsContext';
+import ImageToolsModal from '../components/ImageToolsModal';
 
 interface DocumentItem {
   _id: string;
@@ -65,6 +66,10 @@ export default function Documents() {
   const [pdfAiCompose, setPdfAiCompose] = useState(false);
   const [exportFormat, setExportFormat] = useState<'pdf' | 'word' | 'txt' | 'all'>('pdf');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
+  // Image Resize & NID 2-in-1 PDF Modal State
+  const [showImageToolsModal, setShowImageToolsModal] = useState(false);
+  const [imageToolsTab, setImageToolsTab] = useState<'resize' | 'nid-pdf'>('resize');
 
   // Dynamically extract user-defined categories from documents
   const userCategories = Array.from(
@@ -494,6 +499,18 @@ export default function Documents() {
           </div>
 
           <div className="flex flex-wrap items-stretch sm:items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setImageToolsTab('resize');
+                setShowImageToolsModal(true);
+              }}
+              className="bg-emerald-950/35 hover:bg-emerald-950/50 text-white border border-white/25 font-bold px-3.5 py-2 sm:px-4 sm:py-3 rounded-xl sm:rounded-2xl shadow-md transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm active:scale-95 cursor-pointer"
+            >
+              <ImageIcon className="w-4 h-4" />
+              <span>PP রিসাইজ / NID PDF</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowTextToPdfModal(true)}
@@ -1130,6 +1147,11 @@ export default function Documents() {
           </div>
         </div>
       )}
+      <ImageToolsModal
+        isOpen={showImageToolsModal}
+        onClose={() => setShowImageToolsModal(false)}
+        initialTab={imageToolsTab}
+      />
     </div>
   );
 }

@@ -3,6 +3,16 @@ import UserDocument from '../models/UserDocument';
 import { detectDocumentCategory, saveFileToDisk, getDocumentBuffer } from '../services/documentService';
 import { convertBufferToWordDocx } from '../services/pdfToWordService';
 import { convertTextToPdfBuffer, convertAnyTextByFormat, convertFileBufferByFormat, ExportFormat } from '../services/textToPdfService';
+import {
+  IMAGE_RESIZE_PRESETS,
+  ResizeUnit,
+  ResizeFitMode,
+  OutputImageFormat,
+  unitToPixels,
+  detectImageResizeIntent,
+  resizeImageBuffer,
+  buildImagesToPdfBuffer
+} from '../services/imageProcessingService';
 import path from 'path';
 import fs from 'fs';
 
@@ -452,6 +462,157 @@ export const convertSavedDocumentEndpoint = async (req: Request, res: Response) 
     return res.status(500).json({
       success: false,
       message: error.message || 'ফাইল রূপান্তর করা সম্ভব হয়নি'
+    });
+  }
+};
+
+/**
+ * POST /api/documents/image-resize - Resize an uploaded image by preset, custom dimensions, or natural command
+ */
+export const resizeImageEndpoint = async (req: Request, res: Response) => {
+  try {
+    const {
+      fileData,
+      fileName,
+      presetId,
+      width,
+      height,
+      unit = 'px',
+      maxKb,
+      fit,
+      format,
+      command
+    } = req.body;
+
+    if (!fileData || typeof fileData !== 'string') {
+      return res.status(400).json({ success: false, message: 'অনুগ্রহ করে একটি ছবি আপলোড করুন' });
+    }
+
+    const base64Data = fileData.replace(/^data:[^;]+;base64,/, '');
+    const inputBuffer = Buffer.from(base64Data, 'base64');
+
+    let widthPx = 0;
+    let heightPx = 0;
+    let dpi = 300;
+    let resolvedMaxKb = maxKb ? Number(maxKb) : undefined;
+    let resolvedFit: ResizeFitMode = (fit === 'contain' || fit === 'fill' ? fit : 'cover') as ResizeFitMode;
+    let resolvedFormat: OutputImageFormat = (format === 'png' || format === 'webp' ? format : 'jpeg') as OutputImageFormat;
+    let label = '';
+
+    if (command && String(command).trim()) {
+      const parsed = detectImageResizeIntent(String(command).trim());
+      if (!parsed) {
+        return res.status(400).json({
+          success: false,
+          message: 'সাইজ বুঝতে পারিনি। যেমন লিখুন: pp size, 300x300 px, 35x45 mm, 2x2 inch'
+        });
+      }
+      widthPx = parsed.widthPx;
+      heightPx = parsed.heightPx;
+      dpi = parsed.dpi;
+      resolvedMaxKb = resolvedMaxKb ?? parsed.maxKb;
+      resolvedFit = fit ? resolvedFit : parsed.fit;
+      resolvedFormat = format ? resolvedFormat : parsed.format;
+      label = parsed.label;
+    } else if (presetId && IMAGE_RESIZE_PRESETS[String(presetId)]) {
+      const preset = IMAGE_RESIZE_PRESETS[String(presetId)];
+      widthPx = preset.widthPx;
+      heightPx = preset.heightPx;
+      dpi = preset.dpi;
+      resolvedMaxKb = resolvedMaxKb ?? preset.defaultMaxKb;
+      resolvedFit = fit ? resolvedFit : preset.defaultFit;
+      label = preset.labelBn;
+    } else if (Number(width) > 0 && Number(height) > 0) {
+      const safeUnit: ResizeUnit =
+        unit === 'mm' || unit === 'cm' || unit === 'inch' ? unit : 'px';
+      widthPx = unitToPixels(Number(width), safeUnit, dpi);
+      heightPx = unitToPixels(Number(height), safeUnit, dpi);
+      label =
+        safeUnit === 'px'
+          ? `${widthPx}×${heightPx} px`
+          : `${width}×${height} ${safeUnit} (${widthPx}×${heightPx} px)`;
+    } else if (resolvedMaxKb && resolvedMaxKb > 0) {
+      label = `কম্প্রেসড (≤ ${resolvedMaxKb} KB)`;
+    } else {
+      return res.status(400).json({
+        success: false,
+        message: 'অনুগ্রহ করে প্রিসেট বা কাস্টম সাইজ (Width × Height) দিন'
+      });
+    }
+
+    const result = await resizeImageBuffer(inputBuffer, {
+      widthPx,
+      heightPx,
+      dpi,
+      maxKb: resolvedMaxKb,
+      fit: resolvedFit,
+      format: resolvedFormat,
+      label,
+      baseFilename: fileName || 'Smriti_Resized'
+    });
+
+    res.setHeader('Content-Type', result.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(result.filename)}"`
+    );
+    res.setHeader('Access-Control-Expose-Headers', 'X-Image-Width, X-Image-Height, X-Image-Size-Bytes, Content-Disposition');
+    res.setHeader('X-Image-Width', String(result.width));
+    res.setHeader('X-Image-Height', String(result.height));
+    res.setHeader('X-Image-Size-Bytes', String(result.sizeBytes));
+    return res.send(result.buffer);
+  } catch (error: any) {
+    console.error('[DocumentController] resizeImageEndpoint error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'ছবি রিসাইজ করা সম্ভব হয়নি'
+    });
+  }
+};
+
+/**
+ * POST /api/documents/images-to-pdf - Combine 2+ images (e.g. NID Front & Back) cleanly onto A4 PDF page(s)
+ */
+export const imagesToPdfEndpoint = async (req: Request, res: Response) => {
+  try {
+    const { images, layout = 'nid', title } = req.body;
+
+    if (!Array.isArray(images) || images.length === 0) {
+      return res.status(400).json({ success: false, message: 'অনুগ্রহ করে অন্তত ১টি (বা ২টি) ছবি আপলোড করুন' });
+    }
+
+    const parsedImages = images.slice(0, 12).map((img: any, idx: number) => {
+      const rawData = typeof img === 'string' ? img : img?.fileData;
+      if (!rawData || typeof rawData !== 'string') {
+        throw new Error(`ছবি #${idx + 1} এর ডেটা সঠিক নয়`);
+      }
+      const base64Data = rawData.replace(/^data:[^;]+;base64,/, '');
+      return {
+        buffer: Buffer.from(base64Data, 'base64'),
+        mimeType: img?.mimeType || 'image/jpeg',
+        filename: img?.fileName || `image_${idx + 1}.jpg`
+      };
+    });
+
+    const safeLayout: 'nid' | 'two-per-page' | 'one-per-page' =
+      layout === 'one-per-page' ? 'one-per-page' : layout === 'two-per-page' ? 'two-per-page' : 'nid';
+
+    const pdfResult = await buildImagesToPdfBuffer(parsedImages, {
+      layout: safeLayout,
+      title: title ? String(title).trim() : undefined
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(pdfResult.filename)}"`
+    );
+    return res.send(pdfResult.buffer);
+  } catch (error: any) {
+    console.error('[DocumentController] imagesToPdfEndpoint error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'ছবি থেকে PDF তৈরি করা সম্ভব হয়নি'
     });
   }
 };

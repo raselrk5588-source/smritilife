@@ -100,6 +100,14 @@ import {
   detectDocumentExportIntent,
   isConvertibleFileToPdf
 } from '../services/textToPdfService';
+import {
+  ParsedImageResizeIntent,
+  detectImageResizeIntent,
+  isGenericResizePrompt,
+  resizeImageBuffer,
+  detectMultiImagePdfIntent,
+  buildImagesToPdfBuffer
+} from '../services/imageProcessingService';
 import { detectDocumentCategory, saveFileToDisk, uploadBufferToMeta, findMatchingDocument, findMatchingDocumentWithVersion, convertEnglishDigitsToBengali, formatDocumentListMessage, calculateItemDuration, getDocumentBuffer, extractCleanDocumentTitleAndNotes, analyzeDocumentWithAI, isConsumableItem, extractNewDocumentTitle } from '../services/documentService';
 
 export interface ReminderActionState {
@@ -152,6 +160,348 @@ export const userDocPendingState = new Map<string, DocumentPendingState>();
 export const userLastMediaContext = new Map<string, { buffer: Buffer; mimeType: string; filename: string; expiresAt: number }>();
 export const userLastTextContext = new Map<string, { text: string; expiresAt: number }>();
 export const userTextToPdfPendingState = new Map<string, { targets: ExportFormat[]; expiresAt: number }>();
+export const userRecentImagesContext = new Map<string, Array<{ buffer: Buffer; mimeType: string; filename: string; receivedAt: number }>>();
+export const userImageResizePendingState = new Map<string, { intent?: ParsedImageResizeIntent; expiresAt: number }>();
+
+interface IncomingImageBatchItem {
+  buffer: Buffer;
+  mimeType: string;
+  filename: string;
+  mediaId: string;
+  caption: string;
+}
+
+interface IncomingImageBatchState {
+  items: IncomingImageBatchItem[];
+  inFlight: number;
+  timer: NodeJS.Timeout | null;
+  userId: string;
+  salutation: string;
+}
+
+const userIncomingImageBatch = new Map<string, IncomingImageBatchState>();
+const IMAGE_ALBUM_BATCH_WAIT_MS = 2200;
+
+const RECENT_IMAGE_TTL_MS = 15 * 60 * 1000;
+
+function getRecentImagesForUser(fromNumber: string) {
+  const now = Date.now();
+  const list = (userRecentImagesContext.get(fromNumber) || []).filter(item => now - item.receivedAt <= RECENT_IMAGE_TTL_MS);
+  if (list.length === 0) {
+    userRecentImagesContext.delete(fromNumber);
+  } else {
+    userRecentImagesContext.set(fromNumber, list);
+  }
+  return list;
+}
+
+function pushRecentImageForUser(fromNumber: string, item: { buffer: Buffer; mimeType: string; filename: string }) {
+  const existing = getRecentImagesForUser(fromNumber);
+  existing.push({ ...item, receivedAt: Date.now() });
+  const trimmed = existing.slice(-10);
+  userRecentImagesContext.set(fromNumber, trimmed);
+  return trimmed;
+}
+
+async function deliverResizedImageToWhatsApp(
+  fromNumber: string,
+  sourceBuffer: Buffer,
+  sourceFilename: string,
+  intent: ParsedImageResizeIntent,
+  salutation: string
+): Promise<void> {
+  try {
+    const result = await resizeImageBuffer(sourceBuffer, {
+      widthPx: intent.widthPx,
+      heightPx: intent.heightPx,
+      dpi: intent.dpi,
+      maxKb: intent.maxKb,
+      fit: intent.fit,
+      format: intent.format,
+      label: intent.label,
+      baseFilename: sourceFilename
+    });
+    const kbText = (result.sizeBytes / 1024).toFixed(1);
+    const caption = `✅ *ছবি রিসাইজ সম্পন্ন${salutation}!* 🖼️\n📐 *সাইজ:* ${result.width}×${result.height} px (${result.dpi} DPI)\n📦 *ফাইল সাইজ:* ${kbText} KB\n🏷️ *ধরন:* ${result.label}\n\n💡 _অরিজিনাল কোয়ালিটি ধরে রাখতে ফাইল হিসেবে পাঠানো হয়েছে।_`;
+    const sent = await sendMetaWhatsAppFile(fromNumber, result.buffer, result.filename, result.mimeType, caption, true);
+    if (!sent) {
+      await sendMetaWhatsAppMessage(fromNumber, '⚠️ ছবিটি রিসাইজ হয়েছে কিন্তু WhatsApp-এ পাঠাতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+    }
+  } catch (err: any) {
+    console.error('[ImageResize] Error:', err);
+    await sendMetaWhatsAppMessage(fromNumber, `⚠️ ছবিটি রিসাইজ করা সম্ভব হয়নি: ${err?.message || 'অজানা ত্রুটি'}`);
+  }
+}
+
+async function deliverMultiImagePdfToWhatsApp(
+  fromNumber: string,
+  images: Array<{ buffer: Buffer; mimeType: string; filename: string }>,
+  salutation: string,
+  options?: { isNid?: boolean; title?: string }
+): Promise<void> {
+  try {
+    const pdfResult = await buildImagesToPdfBuffer(images, {
+      layout: options?.isNid ? 'nid' : 'auto',
+      title: options?.title || (options?.isNid ? 'NID_Card_1Page' : 'Smriti_Images_PDF'),
+      smartCrop: true
+    });
+    const kbText = (pdfResult.buffer.length / 1024).toFixed(1);
+    const caption = `✅ *আপনার ${pdfResult.imageCount}টি ছবি সুন্দরভাবে ক্রপ ও সাজিয়ে ${pdfResult.pageCount}টি A4 পেজে (উপর-নিচ) PDF তৈরি করা হয়েছে${salutation}!* 📄\n📦 *ফাইল সাইজ:* ${kbText} KB`;
+    const sent = await sendMetaWhatsAppFile(fromNumber, pdfResult.buffer, pdfResult.filename, pdfResult.mimeType, caption, true);
+    if (sent) {
+      userRecentImagesContext.delete(fromNumber);
+    } else {
+      await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে কিন্তু WhatsApp-এ পাঠাতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+    }
+  } catch (err: any) {
+    console.error('[MultiImagePdf] Error:', err);
+    await sendMetaWhatsAppMessage(fromNumber, `⚠️ ছবিগুলো দিয়ে PDF তৈরি করা সম্ভব হয়নি: ${err?.message || 'অজানা ত্রুটি'}`);
+  }
+}
+
+async function flushIncomingImageBatch(fromNumber: string): Promise<void> {
+  const batch = userIncomingImageBatch.get(fromNumber);
+  if (!batch) return;
+  if (batch.inFlight > 0) return; // Wait until remaining parallel downloads finish
+  userIncomingImageBatch.delete(fromNumber);
+
+  const items = batch.items;
+  if (items.length === 0) return;
+
+  const salutation = batch.salutation;
+  const userId = batch.userId;
+
+  // Push all received batch images into recent queue and update last media context
+  let recentImages = getRecentImagesForUser(fromNumber);
+  for (const item of items) {
+    recentImages = pushRecentImageForUser(fromNumber, {
+      buffer: item.buffer,
+      mimeType: item.mimeType,
+      filename: item.filename
+    });
+    userLastMediaContext.set(fromNumber, {
+      buffer: item.buffer,
+      mimeType: item.mimeType,
+      filename: item.filename,
+      expiresAt: Date.now() + 30 * 60 * 1000
+    });
+  }
+
+  // WhatsApp attaches an album caption to the FIRST image (or any image in the batch)
+  const combinedCaption = items
+    .map(i => (i.caption || '').trim())
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  const lastItem = items[items.length - 1];
+
+  // 1. Multi-image album sent together (2+ images at once!)
+  if (items.length >= 2) {
+    if (combinedCaption) {
+      const multiPdfIntent = detectMultiImagePdfIntent(combinedCaption);
+      const exportIntent = detectDocumentExportIntent(combinedCaption);
+
+      if (multiPdfIntent.isMultiImagePdf || (exportIntent && exportIntent.targets.includes('pdf'))) {
+        await sendMetaWhatsAppMessage(
+          fromNumber,
+          `📄 ঠিক আছে${salutation}! আপনার ${items.length}টি ছবি সুন্দরভাবে ক্রপ ও সাজিয়ে ১ পেজে (উপর-নিচ) PDF তৈরি করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+        );
+        await deliverMultiImagePdfToWhatsApp(fromNumber, items, salutation, {
+          isNid: multiPdfIntent.isNidOrCard || items.length === 2
+        });
+        return;
+      }
+
+      const resizeIntent = detectImageResizeIntent(combinedCaption);
+      if (resizeIntent) {
+        await sendMetaWhatsAppMessage(
+          fromNumber,
+          `🖼️ ঠিক আছে${salutation}! আপনার ${items.length}টি ছবি *${resizeIntent.label}* সাইজে রিসাইজ করা হচ্ছে... ⏳`
+        );
+        for (const item of items) {
+          await deliverResizedImageToWhatsApp(fromNumber, item.buffer, item.filename, resizeIntent, salutation);
+        }
+        return;
+      }
+
+      if (exportIntent && exportIntent.targets.length > 0) {
+        const labelsText = exportIntent.targets.map(t => EXPORT_FORMAT_LABELS[t].label).join(', ');
+        await sendMetaWhatsAppMessage(
+          fromNumber,
+          `📄 ঠিক আছে${salutation}! আপনার ছবিটি *${labelsText}* ফরম্যাটে রূপান্তর করা হচ্ছে... ⏳`
+        );
+        await deliverExportedFormatsToWhatsApp(fromNumber, exportIntent.targets, salutation, fmt =>
+          convertFileBufferByFormat(fmt, lastItem.buffer, lastItem.mimeType, lastItem.filename)
+        );
+        return;
+      }
+
+      // Save all album images to vault with caption
+      for (let idx = 0; idx < items.length; idx++) {
+        const item = items[idx];
+        const aiAnalysis = await analyzeDocumentWithAI({
+          rawText: combinedCaption,
+          buffer: item.buffer,
+          mimeType: item.mimeType,
+          filename: item.filename,
+          isImage: true
+        });
+        const diskResult = await saveFileToDisk(item.buffer, item.filename, item.mimeType);
+        await UserDocument.create({
+          userId,
+          mobile: fromNumber,
+          title: items.length > 1 ? `${aiAnalysis.title} (${idx + 1})` : aiAnalysis.title,
+          fileName: diskResult.fileName,
+          fileUrl: diskResult.fileUrl,
+          fileSize: diskResult.fileSize,
+          mimeType: item.mimeType,
+          category: aiAnalysis.category,
+          tags: aiAnalysis.tags,
+          notes: aiAnalysis.notes || undefined,
+          metaMediaId: item.mediaId,
+          fileData: item.buffer.toString('base64')
+        });
+      }
+      await sendMetaWhatsAppMessage(
+        fromNumber,
+        `✅ *আপনার ${items.length}টি ছবি সফলভাবে মেমোরিতে সংরক্ষণ করেছি${salutation}!* 📁\n\n💡 এক পেজে উপর-নিচ PDF বানাতে চাইলে লিখুন: *"pdf করে দাও"*`
+      );
+      return;
+    }
+
+    // Multiple images sent together WITHOUT caption -> prompt ONCE clearly
+    userDocPendingState.set(fromNumber, {
+      mediaId: lastItem.mediaId,
+      mimeType: lastItem.mimeType,
+      filename: lastItem.filename,
+      buffer: lastItem.buffer,
+      isImage: true,
+      expiresAt: Date.now() + 10 * 60 * 1000
+    });
+    await sendMetaWhatsAppMessage(
+      fromNumber,
+      `🪪 *আসসালামু আলাইকুম${salutation}! আপনার ${items.length}টি ছবি পেয়েছি।*\n\n• এক পেজে উপর-নিচ (NID স্টাইল ক্রপ করে) PDF বানাতে লিখুন: *"pdf করে দাও"*\n• পাসপোর্ট/কাস্টম সাইজে রিসাইজ করতে লিখুন: *"pp size"* বা *"300x300 px"*\n• স্মৃতিতে সেভ করতে ফাইলের নাম লিখে পাঠান।`
+    );
+    return;
+  }
+
+  // 2. Single image in batch
+  const single = items[0];
+
+  // Pending resize flow (user previously typed "pp size" and now sent the image)
+  if (!combinedCaption && userImageResizePendingState.has(fromNumber)) {
+    const pendingResize = userImageResizePendingState.get(fromNumber)!;
+    userImageResizePendingState.delete(fromNumber);
+    if (Date.now() <= pendingResize.expiresAt && pendingResize.intent) {
+      await sendMetaWhatsAppMessage(
+        fromNumber,
+        `🖼️ ঠিক আছে${salutation}! আপনার ছবিটি *${pendingResize.intent.label}* সাইজে রিসাইজ করা হচ্ছে... ⏳`
+      );
+      await deliverResizedImageToWhatsApp(fromNumber, single.buffer, single.filename, pendingResize.intent, salutation);
+      return;
+    }
+  }
+
+  if (combinedCaption) {
+    const captionResizeIntent = detectImageResizeIntent(combinedCaption);
+    if (captionResizeIntent) {
+      await sendMetaWhatsAppMessage(
+        fromNumber,
+        `🖼️ ঠিক আছে${salutation}! আপনার ছবিটি *${captionResizeIntent.label}* সাইজে রিসাইজ করা হচ্ছে... ⏳`
+      );
+      await deliverResizedImageToWhatsApp(fromNumber, single.buffer, single.filename, captionResizeIntent, salutation);
+      return;
+    }
+
+    const captionMultiPdf = detectMultiImagePdfIntent(combinedCaption);
+    const captionExport = detectDocumentExportIntent(combinedCaption);
+    if (
+      recentImages.length >= 2 &&
+      (captionMultiPdf.isMultiImagePdf || (captionExport && captionExport.targets.includes('pdf')))
+    ) {
+      await sendMetaWhatsAppMessage(
+        fromNumber,
+        `📄 ঠিক আছে${salutation}! আপনার ${recentImages.length}টি ছবি সুন্দরভাবে ক্রপ ও সাজিয়ে ১ পেজে (উপর-নিচ) PDF তৈরি করা হচ্ছে... ⏳`
+      );
+      await deliverMultiImagePdfToWhatsApp(fromNumber, recentImages, salutation, {
+        isNid: captionMultiPdf.isNidOrCard || recentImages.length === 2
+      });
+      return;
+    }
+
+    if (captionExport && captionExport.targets.length > 0) {
+      const convertibleTargets = captionExport.targets.filter(fmt => {
+        if (fmt === 'pdf') return isConvertibleFileToPdf(single.mimeType, single.filename);
+        return true;
+      });
+      if (convertibleTargets.length === 0) {
+        await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, এই ফাইলটি আপনার চাওয়া ফরম্যাটে রূপান্তর করা যাচ্ছে না।');
+        return;
+      }
+      const labelsText = convertibleTargets.map(t => EXPORT_FORMAT_LABELS[t].label).join(', ');
+      await sendMetaWhatsAppMessage(
+        fromNumber,
+        `📄 ঠিক আছে${salutation}! আপনার "${single.filename}" ফাইলটি *${labelsText}* ফরম্যাটে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+      );
+      await deliverExportedFormatsToWhatsApp(fromNumber, convertibleTargets, salutation, fmt =>
+        convertFileBufferByFormat(fmt, single.buffer, single.mimeType, single.filename)
+      );
+      return;
+    }
+
+    const aiAnalysis = await analyzeDocumentWithAI({
+      rawText: combinedCaption,
+      buffer: single.buffer,
+      mimeType: single.mimeType,
+      filename: single.filename,
+      isImage: true
+    });
+    const diskResult = await saveFileToDisk(single.buffer, single.filename, single.mimeType);
+    await UserDocument.create({
+      userId,
+      mobile: fromNumber,
+      title: aiAnalysis.title,
+      fileName: diskResult.fileName,
+      fileUrl: diskResult.fileUrl,
+      fileSize: diskResult.fileSize,
+      mimeType: single.mimeType,
+      category: aiAnalysis.category,
+      tags: aiAnalysis.tags,
+      notes: aiAnalysis.notes || undefined,
+      metaMediaId: single.mediaId,
+      fileData: single.buffer.toString('base64')
+    });
+    const categoryLine = aiAnalysis.category && aiAnalysis.category !== 'Other' ? `\n📂 *ক্যাটাগরি:* ${aiAnalysis.category}` : '';
+    const cleanDisplayNotes =
+      aiAnalysis.notes && !/(?:save\s*kore\s*rakho|save\s*koro|সেভ\s*করে\s*রাখো|সেভ\s*করো)/i.test(aiAnalysis.notes)
+        ? `\n📝 *নোট:* ${aiAnalysis.notes}`
+        : '';
+    await sendMetaWhatsAppMessage(
+      fromNumber,
+      `✅ *আপনার ফাইলটি সফলভাবে মেমোরিতে সংরক্ষণ করেছি${salutation}!* 📁\n\n📄 *ফাইলের নাম:* ${aiAnalysis.title}${categoryLine}\n📅 *তারিখ:* ${new Date().toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Dhaka' })}${cleanDisplayNotes}`
+    );
+    return;
+  }
+
+  // Single image WITHOUT caption
+  userDocPendingState.set(fromNumber, {
+    mediaId: single.mediaId,
+    mimeType: single.mimeType,
+    filename: single.filename,
+    buffer: single.buffer,
+    isImage: true,
+    expiresAt: Date.now() + 10 * 60 * 1000
+  });
+  const multiImgHint =
+    recentImages.length >= 2
+      ? `\n\n🪪 *মোট ${recentImages.length}টি ছবি পেয়েছি!* এক পেজে উপর-নিচ (NID স্টাইল) PDF বানাতে লিখুন: *"pdf করে দাও"*`
+      : `\n💡 পাসপোর্ট/কাস্টম সাইজে রিসাইজ করতে লিখুন: *"pp size"* বা *"300x300 px"*`;
+  await sendMetaWhatsAppMessage(
+    fromNumber,
+    `📄 *আসসালামু আলাইকুম${salutation}! আপনার ছবিটি পেয়েছি।*\n\nএই ফাইলটি স্মৃতিতে কি নামে সেভ করে রাখবো?\n(যেমন লিখে পাঠান: *"আমার প্রেসক্রিপশন"*, *"এনআইডি কার্ড"*)${multiImgHint}\n💡 Word (.docx) বানাতে চাইলে লিখুন: *"word করে দাও"*${recentImages.length < 2 ? `\n💡 PDF ফাইল বানাতে চাইলে লিখুন: *"pdf করে দাও"*` : ''}`
+  );
+}
 
 const EXPORT_FORMAT_LABELS: Record<ExportFormat, { label: string; icon: string }> = {
   pdf: { label: 'PDF', icon: '📄' },
@@ -1747,7 +2097,8 @@ export const sendMetaWhatsAppFile = async (
   buffer: Buffer,
   filename: string,
   mimeType: string,
-  caption?: string
+  caption?: string,
+  forceDocument: boolean = false
 ): Promise<boolean> => {
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -1764,7 +2115,7 @@ export const sendMetaWhatsAppFile = async (
     return false;
   }
 
-  const isImage = mimeType.startsWith('image/');
+  const isImage = !forceDocument && mimeType.startsWith('image/');
   const type = isImage ? 'image' : 'document';
   const bodyPayload: any = {
     messaging_product: 'whatsapp',
@@ -2413,8 +2764,55 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
-        // --- STEP 0C: Handle WhatsApp Native Document & Image Storage / PDF-to-Word Conversion ---
+        // --- STEP 0C: Handle WhatsApp Native Document & Image Storage / PDF-to-Word / Resize / Multi-Image NID PDF ---
         if (isMediaDoc && mediaDocId) {
+          // For images: use album batching (debounced 2.2s + in-flight tracking) so when user sends 2+ images together
+          // (e.g. NID Front & Back with caption "pdf kore daw"), ALL images arrive before processing!
+          if (isImage) {
+            const salutation = user.honorific ? ` ${user.honorific}` : '';
+            let batch = userIncomingImageBatch.get(fromNumber);
+            if (!batch) {
+              batch = {
+                items: [],
+                inFlight: 0,
+                timer: null,
+                userId: user._id.toString(),
+                salutation
+              };
+              userIncomingImageBatch.set(fromNumber, batch);
+            }
+            batch.inFlight += 1;
+            if (batch.timer) {
+              clearTimeout(batch.timer);
+              batch.timer = null;
+            }
+
+            try {
+              const media = await downloadMetaMedia(mediaDocId);
+              if (media && media.buffer) {
+                batch.items.push({
+                  buffer: media.buffer,
+                  mimeType: media.mimeType || mediaDocMimeType,
+                  filename: mediaDocFilename,
+                  mediaId: mediaDocId,
+                  caption: mediaDocCaption || ''
+                });
+              } else if (batch.items.length === 0 && batch.inFlight <= 1) {
+                await sendMetaWhatsAppMessage(fromNumber, 'দুঃখিত, ছবিটি ডাউনলোড করা সম্ভব হয়নি। অনুগ্রহ করে আবার পাঠান।');
+              }
+            } finally {
+              batch.inFlight = Math.max(0, batch.inFlight - 1);
+              if (batch.inFlight === 0) {
+                batch.timer = setTimeout(() => {
+                  flushIncomingImageBatch(fromNumber).catch(err =>
+                    console.error('[ImageBatchFlush] Error:', err)
+                  );
+                }, IMAGE_ALBUM_BATCH_WAIT_MS);
+              }
+            }
+            return;
+          }
+
           const media = await downloadMetaMedia(mediaDocId);
           if (!media || !media.buffer) {
             await sendMetaWhatsAppMessage(fromNumber, 'দুঃখিত, ফাইলটি ডাউনলোড করা সম্ভব হয়নি। অনুগ্রহ করে আবার পাঠান।');
@@ -2432,8 +2830,64 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             expiresAt: Date.now() + 30 * 60 * 1000
           });
 
+          // Track recent images in queue so 2+ images (e.g. NID Front & Back) can be combined onto 1 A4 page PDF
+          const recentImages = isImage
+            ? pushRecentImageForUser(fromNumber, {
+                buffer: media.buffer,
+                mimeType: effectiveMime,
+                filename: mediaDocFilename
+              })
+            : [];
+
+          // Check if user previously requested an image resize and is now sending the image
+          if (isImage && !mediaDocCaption && userImageResizePendingState.has(fromNumber)) {
+            const pendingResize = userImageResizePendingState.get(fromNumber)!;
+            userImageResizePendingState.delete(fromNumber);
+            if (Date.now() <= pendingResize.expiresAt && pendingResize.intent) {
+              const salutation = user.honorific ? ` ${user.honorific}` : '';
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `🖼️ ঠিক আছে${salutation}! আপনার ছবিটি *${pendingResize.intent.label}* সাইজে রিসাইজ করা হচ্ছে... ⏳`
+              );
+              await deliverResizedImageToWhatsApp(fromNumber, media.buffer, mediaDocFilename, pendingResize.intent, salutation);
+              return;
+            }
+          }
+
           if (mediaDocCaption && mediaDocCaption.trim()) {
+            const salutation = user.honorific ? ` ${user.honorific}` : '';
+
+            // 1. Check if image caption requests resizing (e.g. "pp size", "passport size", "300x300 px", "100kb")
+            if (isImage) {
+              const captionResizeIntent = detectImageResizeIntent(mediaDocCaption);
+              if (captionResizeIntent) {
+                await sendMetaWhatsAppMessage(
+                  fromNumber,
+                  `🖼️ ঠিক আছে${salutation}! আপনার ছবিটি *${captionResizeIntent.label}* সাইজে রিসাইজ করা হচ্ছে... ⏳`
+                );
+                await deliverResizedImageToWhatsApp(fromNumber, media.buffer, mediaDocFilename, captionResizeIntent, salutation);
+                return;
+              }
+            }
+
+            // 2. Check if caption requests multi-image / NID 1-page PDF when 2+ images were just sent
+            const captionMultiPdf = detectMultiImagePdfIntent(mediaDocCaption);
             const captionExport = detectDocumentExportIntent(mediaDocCaption);
+            if (
+              isImage &&
+              recentImages.length >= 2 &&
+              (captionMultiPdf.isMultiImagePdf || (captionExport && captionExport.targets.includes('pdf')))
+            ) {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `📄 ঠিক আছে${salutation}! আপনার ${recentImages.length}টি ছবি সুন্দরভাবে সাজিয়ে এক পেজে (উপর-নিচ) PDF তৈরি করা হচ্ছে... ⏳`
+              );
+              await deliverMultiImagePdfToWhatsApp(fromNumber, recentImages, salutation, {
+                isNid: captionMultiPdf.isNidOrCard
+              });
+              return;
+            }
+
             if (captionExport && captionExport.targets.length > 0) {
               const convertibleTargets = captionExport.targets.filter(fmt => {
                 if (fmt === 'pdf') return !effectiveMime.toLowerCase().includes('pdf') && isConvertibleFileToPdf(effectiveMime, mediaDocFilename);
@@ -2446,7 +2900,6 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                 return;
               }
 
-              const salutation = user.honorific ? ` ${user.honorific}` : '';
               const labelsText = convertibleTargets.map(t => EXPORT_FORMAT_LABELS[t].label).join(', ');
               await sendMetaWhatsAppMessage(
                 fromNumber,
@@ -2489,7 +2942,6 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               fileData: media.buffer.toString('base64')
             });
 
-            const salutation = user.honorific ? ` ${user.honorific}` : '';
             const categoryLine = category && category !== 'Other' ? `\n📂 *ক্যাটাগরি:* ${category}` : '';
             const cleanDisplayNotes = notes && !/(?:save\s*kore\s*rakho|save\s*koro|সেভ\s*করে\s*রাখো|সেভ\s*করো)/i.test(notes) ? `\n📝 *নোট:* ${notes}` : '';
 
@@ -2510,9 +2962,15 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
             const canPdfConvert = !effectiveMime.toLowerCase().includes('pdf') && isConvertibleFileToPdf(effectiveMime, mediaDocFilename);
             const salutation = user.honorific ? ` ${user.honorific}` : '';
+            const multiImgHint =
+              isImage && recentImages.length >= 2
+                ? `\n\n🪪 *${recentImages.length}টি ছবি পেয়েছি!* এক পেজে উপর-নিচ (NID স্টাইল) PDF বানাতে লিখুন: *"pdf করে দাও"*`
+                : isImage
+                  ? `\n💡 পাসপোর্ট/কাস্টম সাইজে রিসাইজ করতে লিখুন: *"pp size"* বা *"300x300 px"*`
+                  : '';
             await sendMetaWhatsAppMessage(
               fromNumber,
-              `📄 *আসসালামু আলাইকুম${salutation}! আপনার ${isImage ? 'ছবিটি' : 'ডকুমেন্টটি'} পেয়েছি।*\n\nএই ফাইলটি স্মৃতিতে কি নামে সেভ করে রাখবো?\n(যেমন লিখে পাঠান: *"আমার প্রেসক্রিপশন"*, *"এনআইডি কার্ড"*)${isConvertibleToWord ? `\n\n💡 Word (.docx) বানাতে চাইলে লিখুন: *"word করে দাও"*` : ''}${canPdfConvert ? `\n💡 PDF ফাইল বানাতে চাইলে লিখুন: *"pdf করে দাও"*` : ''}`
+              `📄 *আসসালামু আলাইকুম${salutation}! আপনার ${isImage ? 'ছবিটি' : 'ডকুমেন্টটি'} পেয়েছি।*\n\nএই ফাইলটি স্মৃতিতে কি নামে সেভ করে রাখবো?\n(যেমন লিখে পাঠান: *"আমার প্রেসক্রিপশন"*, *"এনআইডি কার্ড"*)${multiImgHint}${isConvertibleToWord ? `\n💡 Word (.docx) বানাতে চাইলে লিখুন: *"word করে দাও"*` : ''}${canPdfConvert && recentImages.length < 2 ? `\n💡 PDF ফাইল বানাতে চাইলে লিখুন: *"pdf করে দাও"*` : ''}`
             );
             return;
           }
@@ -2591,16 +3049,76 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           }
         }
 
+        // If user just sent images without caption and immediately sent a text command (e.g. "pdf kore daw")
+        // before the 2.2s album batch timer fired, absorb those images into recent context right now!
+        if (userIncomingImageBatch.has(fromNumber) && cleanText) {
+          const pendingBatch = userIncomingImageBatch.get(fromNumber)!;
+          if (pendingBatch.items.length > 0) {
+            if (pendingBatch.timer) {
+              clearTimeout(pendingBatch.timer);
+              pendingBatch.timer = null;
+            }
+            for (const item of pendingBatch.items) {
+              pushRecentImageForUser(fromNumber, {
+                buffer: item.buffer,
+                mimeType: item.mimeType,
+                filename: item.filename
+              });
+              userLastMediaContext.set(fromNumber, {
+                buffer: item.buffer,
+                mimeType: item.mimeType,
+                filename: item.filename,
+                expiresAt: Date.now() + 30 * 60 * 1000
+              });
+            }
+            userIncomingImageBatch.delete(fromNumber);
+          }
+        }
+
         // If user had uploaded a document earlier and was asked for a title:
         if (userDocPendingState.has(fromNumber)) {
           const pending = userDocPendingState.get(fromNumber)!;
           if (Date.now() > pending.expiresAt) {
             userDocPendingState.delete(fromNumber);
           } else if (cleanText && !cleanText.startsWith('/')) {
+            const salutation = user.honorific ? ` ${user.honorific}` : '';
+
+            // Check if follow-up text requests resizing the pending image
+            if (pending.isImage) {
+              const pendingResizeIntent = detectImageResizeIntent(cleanText);
+              if (pendingResizeIntent) {
+                userDocPendingState.delete(fromNumber);
+                await sendMetaWhatsAppMessage(
+                  fromNumber,
+                  `🖼️ ঠিক আছে${salutation}! আপনার ছবিটি *${pendingResizeIntent.label}* সাইজে রিসাইজ করা হচ্ছে... ⏳`
+                );
+                await deliverResizedImageToWhatsApp(fromNumber, pending.buffer, pending.filename, pendingResizeIntent, salutation);
+                return;
+              }
+            }
+
+            const pendingMultiPdf = detectMultiImagePdfIntent(cleanText);
             const pendingDocExport = detectDocumentExportIntent(cleanText);
+            const recentImgsForPending = getRecentImagesForUser(fromNumber);
+
+            if (
+              pending.isImage &&
+              recentImgsForPending.length >= 2 &&
+              (pendingMultiPdf.isMultiImagePdf || (pendingDocExport && pendingDocExport.targets.includes('pdf')))
+            ) {
+              userDocPendingState.delete(fromNumber);
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `📄 ঠিক আছে${salutation}! আপনার ${recentImgsForPending.length}টি ছবি সুন্দরভাবে সাজিয়ে এক পেজে (উপর-নিচ) PDF তৈরি করা হচ্ছে... ⏳`
+              );
+              await deliverMultiImagePdfToWhatsApp(fromNumber, recentImgsForPending, salutation, {
+                isNid: pendingMultiPdf.isNidOrCard
+              });
+              return;
+            }
+
             if (pendingDocExport && pendingDocExport.targets.length > 0) {
               userDocPendingState.delete(fromNumber);
-              const salutation = user.honorific ? ` ${user.honorific}` : '';
               const labelsText = pendingDocExport.targets.map(t => EXPORT_FORMAT_LABELS[t].label).join(', ');
               await sendMetaWhatsAppMessage(
                 fromNumber,
@@ -2645,7 +3163,6 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
             userDocPendingState.delete(fromNumber);
 
-            const salutation = user.honorific ? ` ${user.honorific}` : '';
             const categoryLine = category && category !== 'Other' ? `\n📂 *ক্যাটাগরি:* ${category}` : '';
             const cleanDisplayNotes = notes && !/(?:save\s*kore\s*rakho|save\s*koro|সেভ\s*করে\s*রাখো|সেভ\s*করো)/i.test(notes) ? `\n📝 *নোট:* ${notes}` : '';
 
@@ -2799,11 +3316,65 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
-        // --- STEP 0D: Handle Document Export (PDF / Word / TXT), Retrieval, Deletion & Modification ---
+        // --- STEP 0D: Handle Image Resize, Document Export (PDF / Word / TXT), Retrieval, Deletion & Modification ---
         const userDocsCount = await UserDocument.countDocuments({ userId: user._id });
 
-        // STEP 0D-0: Universal Text / Note / File -> PDF, Word (.docx), TXT Export (runs BEFORE delete/rename so long pasted text never misfires)
+        // STEP 0D-A: Direct Image Resize command (e.g. "pp size kore daw", "300x300 px", "stamp size 100kb")
+        const directResizeIntent = detectImageResizeIntent(cleanText);
+        if (directResizeIntent) {
+          const salutation = user.honorific ? ` ${user.honorific}` : '';
+          const cachedMedia = userLastMediaContext.get(fromNumber);
+          if (cachedMedia && cachedMedia.expiresAt > Date.now() && cachedMedia.mimeType.toLowerCase().startsWith('image/')) {
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `🖼️ ঠিক আছে${salutation}! আপনার আগের পাঠানো ছবিটি *${directResizeIntent.label}* সাইজে রিসাইজ করা হচ্ছে... ⏳`
+            );
+            await deliverResizedImageToWhatsApp(fromNumber, cachedMedia.buffer, cachedMedia.filename, directResizeIntent, salutation);
+            return;
+          }
+
+          // No recent image yet -> remember requested size and ask user to send the image!
+          userImageResizePendingState.set(fromNumber, {
+            intent: directResizeIntent,
+            expiresAt: Date.now() + 10 * 60 * 1000
+          });
+          await sendMetaWhatsAppMessage(
+            fromNumber,
+            `🖼️ অবশ্যই${salutation}! যে ছবিটি *${directResizeIntent.label}* সাইজে রিসাইজ করতে চান, সেটি এখন পাঠান।`
+          );
+          return;
+        }
+
+        if (isGenericResizePrompt(cleanText)) {
+          const salutation = user.honorific ? ` ${user.honorific}` : '';
+          await sendMetaWhatsAppMessage(
+            fromNumber,
+            `🖼️ অবশ্যই${salutation}! যেকোনো ছবি পাঠিয়ে ক্যাপশনে সাইজ লিখে দিন, আমি সাথে সাথে রিসাইজ করে দেব!\n\n💡 *উদাহরণ:*\n• *"pp size"* / *"পাসপোর্ট সাইজ"* (BD 40×50 mm @ 300 DPI)\n• *"stamp size"* (20×25 mm)\n• *"300x300 px 100kb"* (চাকরির ফর্মের ছবি)\n• *"signature"* (300×80 px)\n• *"35x45 mm"* বা *"2x2 inch"*\n\n🪪 *NID বা ২ পাশের ছবি ১ পেজে PDF করতে:* ২টি ছবি পাঠিয়ে লিখুন *"pdf করে দাও"*!`
+          );
+          return;
+        }
+
+        // STEP 0D-0: Universal Text / Note / File / Multi-Image -> PDF, Word (.docx), TXT Export (runs BEFORE delete/rename so long pasted text never misfires)
+        const multiImagePdfIntent = detectMultiImagePdfIntent(cleanText);
         const docExportIntent = detectDocumentExportIntent(cleanText);
+        if (
+          (multiImagePdfIntent.isMultiImagePdf || (docExportIntent && docExportIntent.targets.includes('pdf'))) &&
+          cleanText.length < 160
+        ) {
+          const recentImgs = getRecentImagesForUser(fromNumber);
+          if (recentImgs.length >= 2) {
+            const salutation = user.honorific ? ` ${user.honorific}` : '';
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `📄 ঠিক আছে${salutation}! আপনার ${recentImgs.length}টি ছবি সুন্দরভাবে সাজিয়ে এক পেজে (উপর-নিচ) PDF তৈরি করা হচ্ছে... ⏳`
+            );
+            await deliverMultiImagePdfToWhatsApp(fromNumber, recentImgs, salutation, {
+              isNid: multiImagePdfIntent.isNidOrCard
+            });
+            return;
+          }
+        }
+
         if (docExportIntent && (!detectFeatureGuide(cleanText) || cleanText.length > 120)) {
           const salutation = user.honorific ? ` ${user.honorific}` : '';
           const targets = docExportIntent.targets;

@@ -11,7 +11,9 @@ import {
   convertUploadedFileToWord,
   convertTextToPdfEndpoint,
   exportTextToFileEndpoint,
-  convertSavedDocumentEndpoint
+  convertSavedDocumentEndpoint,
+  resizeImageEndpoint,
+  imagesToPdfEndpoint
 } from '../controllers/documentController';
 
 const router = express.Router();
@@ -21,6 +23,8 @@ router.post('/', uploadDocument);
 router.post('/convert-word', convertUploadedFileToWord);
 router.post('/text-to-pdf', convertTextToPdfEndpoint);
 router.post('/text-export', exportTextToFileEndpoint);
+router.post('/image-resize', resizeImageEndpoint);
+router.post('/images-to-pdf', imagesToPdfEndpoint);
 router.get('/:id', getDocumentById);
 router.put('/:id', updateDocument);
 router.patch('/:id', updateDocument);
