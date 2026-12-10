@@ -222,9 +222,7 @@ async function deliverResizedImageToWhatsApp(
       baseFilename: sourceFilename,
       presetId: intent.presetId
     });
-    const kbText = (result.sizeBytes / 1024).toFixed(1);
-    const caption = `✅ *ছবি রিসাইজ সম্পন্ন${salutation}!* 🖼️\n📐 *সাইজ:* ${result.width}×${result.height} px (${result.dpi} DPI)\n📦 *ফাইল সাইজ:* ${kbText} KB\n🏷️ *ধরন:* ${result.label}\n\n💡 _অরিজিনাল কোয়ালিটি ধরে রাখতে ফাইল হিসেবে পাঠানো হয়েছে।_`;
-    const sent = await sendMetaWhatsAppFile(fromNumber, result.buffer, result.filename, result.mimeType, caption, true);
+    const sent = await sendMetaWhatsAppFile(fromNumber, result.buffer, result.filename, result.mimeType, undefined, true);
     if (!sent) {
       await sendMetaWhatsAppMessage(fromNumber, '⚠️ ছবিটি রিসাইজ হয়েছে কিন্তু WhatsApp-এ পাঠাতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
     }
