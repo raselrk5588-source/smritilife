@@ -96,11 +96,15 @@ export const shouldAlsoSendTextAlongsideVoice = (rawText: string): boolean => {
   return false;
 };
 
-const synthesizeWithEdgeNeural = async (speechText: string, timeoutMs: number = 8500): Promise<Buffer> => {
+const synthesizeWithEdgeNeural = async (
+  speechText: string,
+  timeoutMs: number = 8500,
+  voiceName: string = BANGLA_FEMALE_VOICE
+): Promise<Buffer> => {
   const tts = new MsEdgeTTS();
 
   const runPromise = (async () => {
-    await tts.setMetadata(BANGLA_FEMALE_VOICE, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+    await tts.setMetadata(voiceName || BANGLA_FEMALE_VOICE, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
     const { audioStream } = tts.toStream(speechText);
     const chunks: Buffer[] = [];
 
@@ -165,13 +169,14 @@ const synthesizeWithGoogleTTS = async (speechText: string): Promise<Buffer> => {
  * Fallback: Google Translate Bengali Female TTS (bn).
  */
 export const synthesizeBanglaFemaleVoice = async (
-  rawText: string
+  rawText: string,
+  voiceName: string = BANGLA_FEMALE_VOICE
 ): Promise<SynthesizedVoiceResult | null> => {
   const speechText = formatTextForBanglaSpeech(rawText);
   if (speechText.length < 2) return null;
 
   try {
-    const buffer = await synthesizeWithEdgeNeural(speechText);
+    const buffer = await synthesizeWithEdgeNeural(speechText, 8500, voiceName);
     return {
       buffer,
       mimeType: 'audio/mpeg',

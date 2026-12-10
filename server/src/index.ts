@@ -34,6 +34,7 @@ import visitorRoutes from './routes/visitorRoutes';
 import messengerRoutes from './routes/messengerRoutes';
 import fcommerceRoutes from './routes/fcommerceRoutes';
 import sosRoutes from './routes/sosRoutes';
+import voiceAudioRoutes from './routes/voiceAudioRoutes';
 import ErrorLog from './models/ErrorLog';
 
 dotenv.config();
@@ -98,6 +99,7 @@ app.use('/api/visitors', visitorRoutes);
 app.use('/api/messenger', messengerRoutes);
 app.use('/api/fcommerce', fcommerceRoutes);
 app.use('/api/sos', protect, sosRoutes);
+app.use('/api/voice-audio', voiceAudioRoutes);
 
 app.get('/', (req, res) => {
   res.send('Smriti API is running...');

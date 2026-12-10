@@ -19,7 +19,10 @@ import Admin from '../models/Admin';
 import SystemSettings from '../models/SystemSettings';
 import ErrorLog from '../models/ErrorLog';
 import AITrainingRule from '../models/AITrainingRule';
+import VoiceCallAudio, { VoiceCallCategory } from '../models/VoiceCallAudio';
 import { updateMaintenanceCache } from '../services/maintenanceService';
+import { synthesizeBanglaFemaleVoice } from '../services/voiceReplyService';
+import { getPublicVoiceAudioUrl, triggerAwajAlarmVoiceCall, normalizeBDCallNumber } from '../services/voiceCallService';
 import { sendLoginWelcomeMessage } from './authController';
 import jwt from 'jsonwebtoken';
 
@@ -514,6 +517,264 @@ export const deleteTrainingRule = async (req: Request, res: Response) => {
   try {
     await AITrainingRule.findByIdAndDelete(req.params.id);
     res.json({ success: true, message: 'Rule deleted successfully' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// --- Admin Voice Call Audio Management (Free Edge-TTS & Static Uploads) ---
+const VALID_CALL_CATEGORIES: VoiceCallCategory[] = ['wakeup', 'sehri', 'meeting', 'medicine', 'general', 'custom'];
+
+const formatAdminVoiceAudioDto = (doc: any) => ({
+  _id: doc._id,
+  title: doc.title,
+  callCategory: doc.callCategory,
+  scriptText: doc.scriptText,
+  voiceName: doc.voiceName,
+  sourceType: doc.sourceType,
+  mimeType: doc.mimeType,
+  fileSizeBytes: doc.fileSizeBytes,
+  engine: doc.engine,
+  isActiveForCategory: doc.isActiveForCategory,
+  audioUrl: getPublicVoiceAudioUrl(doc._id.toString()),
+  createdAt: doc.createdAt,
+  updatedAt: doc.updatedAt
+});
+
+export const getVoiceAudios = async (req: Request, res: Response) => {
+  try {
+    const [clips, settings] = await Promise.all([
+      VoiceCallAudio.find({ isDynamicTemp: false })
+        .select('-audioBase64')
+        .sort({ isActiveForCategory: -1, updatedAt: -1 })
+        .lean(),
+      SystemSettings.findOne().select('voiceCallMode').lean()
+    ]);
+
+    res.json({
+      success: true,
+      voiceCallMode: settings?.voiceCallMode || 'edge_dynamic',
+      hasAwajToken: Boolean((process.env.AWAJ_API_TOKEN || '').trim()),
+      audios: clips.map(formatAdminVoiceAudioDto)
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const createVoiceAudio = async (req: Request, res: Response) => {
+  try {
+    const {
+      title,
+      callCategory = 'general',
+      scriptText = '',
+      voiceName = 'bn-BD-NabanitaNeural',
+      sourceType = 'edge-tts',
+      audioBase64,
+      mimeType,
+      isActiveForCategory = false
+    } = req.body;
+
+    if (!title || String(title).trim().length < 2) {
+      return res.status(400).json({ success: false, message: 'অডিও ক্লিপের নাম (Title) দিন।' });
+    }
+
+    const safeCategory: VoiceCallCategory = VALID_CALL_CATEGORIES.includes(callCategory) ? callCategory : 'general';
+
+    let finalBase64 = '';
+    let finalMime = mimeType || 'audio/mpeg';
+    let finalScript = String(scriptText || '').trim();
+    let finalEngine = 'edge-neural';
+    let finalSize = 0;
+
+    if (sourceType === 'upload') {
+      if (!audioBase64 || typeof audioBase64 !== 'string') {
+        return res.status(400).json({ success: false, message: 'অডিও ফাইল আপলোড করুন।' });
+      }
+      const dataUrlMatch = audioBase64.match(/^data:([^;]+);base64,(.+)$/i);
+      const rawBase64 = dataUrlMatch ? dataUrlMatch[2] : audioBase64;
+      if (dataUrlMatch && dataUrlMatch[1]) {
+        finalMime = dataUrlMatch[1];
+      }
+      const buf = Buffer.from(rawBase64, 'base64');
+      if (buf.length < 256 || buf.length > 5 * 1024 * 1024) {
+        return res.status(400).json({ success: false, message: 'অডিও ফাইলের সাইজ সঠিক নয় (সর্বোচ্চ ৫ মেগাবাইট)।' });
+      }
+      finalBase64 = rawBase64;
+      finalSize = buf.length;
+      finalEngine = 'upload';
+    } else {
+      if (!finalScript || finalScript.length < 5) {
+        return res.status(400).json({ success: false, message: 'ভয়েস তৈরি করার জন্য বাংলা টেক্সট লিখুন।' });
+      }
+      const selectedVoice = voiceName === 'bn-BD-PradeepNeural' ? 'bn-BD-PradeepNeural' : 'bn-BD-NabanitaNeural';
+      const synth = await synthesizeBanglaFemaleVoice(finalScript, selectedVoice);
+      if (!synth || !synth.buffer) {
+        return res.status(500).json({ success: false, message: 'Edge-TTS দিয়ে অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।' });
+      }
+      finalBase64 = synth.buffer.toString('base64');
+      finalMime = synth.mimeType || 'audio/mpeg';
+      finalScript = synth.speechText || finalScript;
+      finalEngine = synth.engine;
+      finalSize = synth.buffer.length;
+    }
+
+    if (Boolean(isActiveForCategory)) {
+      await VoiceCallAudio.updateMany(
+        { callCategory: safeCategory, isDynamicTemp: false },
+        { $set: { isActiveForCategory: false } }
+      );
+    }
+
+    const created = await VoiceCallAudio.create({
+      title: String(title).trim(),
+      callCategory: safeCategory,
+      scriptText: finalScript,
+      voiceName: sourceType === 'upload' ? 'upload' : (voiceName === 'bn-BD-PradeepNeural' ? 'bn-BD-PradeepNeural' : 'bn-BD-NabanitaNeural'),
+      sourceType: sourceType === 'upload' ? 'upload' : 'edge-tts',
+      audioBase64: finalBase64,
+      mimeType: finalMime,
+      fileSizeBytes: finalSize,
+      engine: finalEngine,
+      isActiveForCategory: Boolean(isActiveForCategory),
+      isDynamicTemp: false
+    });
+
+    res.status(201).json({
+      success: true,
+      audio: formatAdminVoiceAudioDto(created)
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateVoiceAudio = async (req: Request, res: Response) => {
+  try {
+    const existing = await VoiceCallAudio.findOne({ _id: req.params.id, isDynamicTemp: false });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'অডিও ক্লিপ পাওয়া যায়নি।' });
+    }
+
+    const { title, callCategory, scriptText, voiceName, isActiveForCategory, regenerate } = req.body;
+
+    if (typeof title === 'string' && title.trim()) {
+      existing.title = title.trim();
+    }
+    if (callCategory && VALID_CALL_CATEGORIES.includes(callCategory)) {
+      existing.callCategory = callCategory;
+    }
+    if (typeof scriptText === 'string') {
+      existing.scriptText = scriptText.trim();
+    }
+    if (voiceName === 'bn-BD-PradeepNeural' || voiceName === 'bn-BD-NabanitaNeural') {
+      existing.voiceName = voiceName;
+    }
+
+    if (regenerate && existing.sourceType === 'edge-tts') {
+      if (!existing.scriptText || existing.scriptText.length < 5) {
+        return res.status(400).json({ success: false, message: 'অডিও রিজেনারেট করতে টেক্সট দিন।' });
+      }
+      const synth = await synthesizeBanglaFemaleVoice(existing.scriptText, existing.voiceName);
+      if (!synth || !synth.buffer) {
+        return res.status(500).json({ success: false, message: 'Edge-TTS দিয়ে অডিও রিজেনারেট ব্যর্থ হয়েছে।' });
+      }
+      existing.audioBase64 = synth.buffer.toString('base64');
+      existing.mimeType = synth.mimeType || 'audio/mpeg';
+      existing.scriptText = synth.speechText || existing.scriptText;
+      existing.engine = synth.engine;
+      existing.fileSizeBytes = synth.buffer.length;
+    }
+
+    if (typeof isActiveForCategory === 'boolean') {
+      if (isActiveForCategory) {
+        await VoiceCallAudio.updateMany(
+          { _id: { $ne: existing._id }, callCategory: existing.callCategory, isDynamicTemp: false },
+          { $set: { isActiveForCategory: false } }
+        );
+      }
+      existing.isActiveForCategory = isActiveForCategory;
+    }
+
+    await existing.save();
+    res.json({ success: true, audio: formatAdminVoiceAudioDto(existing) });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const deleteVoiceAudio = async (req: Request, res: Response) => {
+  try {
+    await VoiceCallAudio.findOneAndDelete({ _id: req.params.id, isDynamicTemp: false });
+    res.json({ success: true, message: 'অডিও ক্লিপ মুছে ফেলা হয়েছে।' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateVoiceCallMode = async (req: Request, res: Response) => {
+  try {
+    const { voiceCallMode } = req.body;
+    if (!['edge_dynamic', 'admin_static_only', 'awaj_direct_tts'].includes(voiceCallMode)) {
+      return res.status(400).json({ success: false, message: 'Invalid voiceCallMode' });
+    }
+
+    let settings = await SystemSettings.findOne();
+    if (!settings) {
+      settings = await SystemSettings.create({ voiceCallMode });
+    } else {
+      settings.voiceCallMode = voiceCallMode;
+      await settings.save();
+    }
+
+    res.json({ success: true, voiceCallMode: settings.voiceCallMode });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const sendTestVoiceAudioCall = async (req: Request, res: Response) => {
+  try {
+    const { phone, clipId, scriptText, title } = req.body;
+    const cleanPhone = normalizeBDCallNumber(String(phone || ''));
+    if (!cleanPhone) {
+      return res.status(400).json({ success: false, message: 'সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।' });
+    }
+
+    let forceAudioUrl: string | undefined;
+    let forceScriptText = typeof scriptText === 'string' ? scriptText.trim() : undefined;
+
+    if (clipId) {
+      const clip = await VoiceCallAudio.findOne({ _id: clipId, isDynamicTemp: false })
+        .select('_id scriptText title')
+        .lean();
+      if (!clip) {
+        return res.status(404).json({ success: false, message: 'অডিও ক্লিপ পাওয়া যায়নি।' });
+      }
+      forceAudioUrl = getPublicVoiceAudioUrl(clip._id.toString());
+      forceScriptText = clip.scriptText || clip.title;
+    }
+
+    const result = await triggerAwajAlarmVoiceCall({
+      phone: cleanPhone,
+      title: title || 'অ্যাডমিন টেস্ট কল',
+      forceAudioUrl,
+      forceScriptText
+    });
+
+    if (!result.success) {
+      return res.status(502).json({
+        success: false,
+        message: `টেস্ট কল ব্যর্থ হয়েছে (${result.reason || 'unknown'})`,
+        result
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `${cleanPhone} নম্বরে ভয়েস কল পাঠানো হয়েছে (${result.deliveryMethod === 'direct_audio_url' ? 'ফ্রি Edge-TTS / স্ট্যাটিক অডিও URL' : 'Direct-TTS ফলব্যাক'})!`,
+      result
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

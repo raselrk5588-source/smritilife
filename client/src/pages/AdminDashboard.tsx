@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Users, FileText, Bell, Gift, Activity, ShieldCheck, CheckCircle, XCircle, Clock, AlertTriangle, Search, LayoutDashboard, LogOut, Filter, TrendingUp, DollarSign, Calendar, MessageSquare, Plus, Trash2, Edit3, Settings, Star, AlertCircle, Brain, Wrench, Power, ExternalLink, RefreshCw, Menu, X, Globe, Eye, Smartphone, Laptop, Tablet, ArrowUpRight, ChevronRight, BarChart3, Compass } from 'lucide-react';
+import { Users, FileText, Bell, Gift, Activity, ShieldCheck, CheckCircle, XCircle, Clock, AlertTriangle, Search, LayoutDashboard, LogOut, Filter, TrendingUp, DollarSign, Calendar, MessageSquare, Plus, Trash2, Edit3, Settings, Star, AlertCircle, Brain, Wrench, Power, ExternalLink, RefreshCw, Menu, X, Globe, Eye, Smartphone, Laptop, Tablet, ArrowUpRight, ChevronRight, BarChart3, Compass, Volume2 } from 'lucide-react';
 import { fetchWithAuth } from '../utils/api';
 import toast from 'react-hot-toast';
 import { Link, useNavigate } from 'react-router-dom';
+import AdminVoiceAudioTab from '../components/AdminVoiceAudioTab';
 
 interface VisitorSummary {
   totalPageViews: number;
@@ -171,8 +172,8 @@ export default function AdminDashboard() {
   const [newRuleInput, setNewRuleInput] = useState('');
   const [newRuleExample, setNewRuleExample] = useState('');
   
-  // Tabs: 'dashboard', 'visitors', 'users', 'logs', 'revenue', 'templates', 'reminders', 'wishes', 'settings', 'errors', 'training'
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'visitors' | 'users' | 'logs' | 'revenue' | 'templates' | 'reminders' | 'wishes' | 'settings' | 'errors' | 'training'>('dashboard');
+  // Tabs: 'dashboard', 'visitors', 'users', 'logs', 'revenue', 'templates', 'reminders', 'voiceCalls', 'wishes', 'settings', 'errors', 'training'
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'visitors' | 'users' | 'logs' | 'revenue' | 'templates' | 'reminders' | 'voiceCalls' | 'wishes' | 'settings' | 'errors' | 'training'>('dashboard');
 
   // Visitor Analytics State
   const [visitorData, setVisitorData] = useState<VisitorAnalyticsData | null>(null);
@@ -616,6 +617,7 @@ export default function AdminDashboard() {
     { id: 'templates', label: 'উইশ টেমপ্লেট', icon: MessageSquare },
     { id: 'logs', label: 'সিস্টেম লগস', icon: Activity },
     { id: 'reminders', label: 'রিমাইন্ডার', icon: Bell },
+    { id: 'voiceCalls', label: 'ভয়েস কল অডিও', icon: Volume2 },
     { id: 'wishes', label: 'উইশ কার্ড', icon: Star },
     { id: 'settings', label: 'সিস্টেম সেটিংস', icon: Settings, badge: settings.isMaintenanceMode ? 'ON' : undefined, badgeColor: 'bg-amber-500 text-slate-950 animate-pulse' },
     { id: 'training', label: 'AI Rules', icon: Brain, count: trainingRules.length, isPurple: true },
@@ -2372,6 +2374,9 @@ export default function AdminDashboard() {
               </div>
             </div>
           )}
+
+          {/* Voice Call Audio Studio Tab */}
+          {activeTab === 'voiceCalls' && <AdminVoiceAudioTab />}
 
           {/* AI Training & Custom Rules Tab */}
           {activeTab === 'training' && (

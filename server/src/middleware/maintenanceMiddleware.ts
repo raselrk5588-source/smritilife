@@ -22,6 +22,7 @@ export const maintenanceMiddleware = async (req: Request, res: Response, next: N
       path.startsWith('/api/maintenance') ||
       path.startsWith('/api/health') ||
       path.startsWith('/api/whatsapp') ||
+      path.startsWith('/api/voice-audio') ||
       path.startsWith('/uploads') ||
       path.startsWith('/api/uploads')
     ) {

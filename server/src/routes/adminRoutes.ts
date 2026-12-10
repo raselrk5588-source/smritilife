@@ -1,5 +1,5 @@
 import express from 'express';
-import { protectAdmin, setupAdmin, loginAdmin, getAnalytics, getUsers, toggleSubscription, deleteUser, createDemoUser, getTemplates, createTemplate, updateTemplate, deleteTemplate, getSettings, updateSettings, getAllReminders, deleteAnyReminder, getAllWishes, deleteAnyWish, getErrorLogs, logClientError, getTrainingRules, createTrainingRule, updateTrainingRule, deleteTrainingRule } from '../controllers/adminController';
+import { protectAdmin, setupAdmin, loginAdmin, getAnalytics, getUsers, toggleSubscription, deleteUser, createDemoUser, getTemplates, createTemplate, updateTemplate, deleteTemplate, getSettings, updateSettings, getAllReminders, deleteAnyReminder, getAllWishes, deleteAnyWish, getErrorLogs, logClientError, getTrainingRules, createTrainingRule, updateTrainingRule, deleteTrainingRule, getVoiceAudios, createVoiceAudio, updateVoiceAudio, deleteVoiceAudio, updateVoiceCallMode, sendTestVoiceAudioCall } from '../controllers/adminController';
 import { getVisitorAnalytics } from '../controllers/visitorController';
 
 const router = express.Router();
@@ -37,5 +37,12 @@ router.get('/training-rules', getTrainingRules);
 router.post('/training-rules', createTrainingRule);
 router.put('/training-rules/:id', updateTrainingRule);
 router.delete('/training-rules/:id', deleteTrainingRule);
+
+router.get('/voice-audios', getVoiceAudios);
+router.post('/voice-audios', createVoiceAudio);
+router.put('/voice-audios/:id', updateVoiceAudio);
+router.delete('/voice-audios/:id', deleteVoiceAudio);
+router.put('/voice-call-mode', updateVoiceCallMode);
+router.post('/voice-audios/test-call', sendTestVoiceAudioCall);
 
 export default router;

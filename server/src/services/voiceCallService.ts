@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import ErrorLog from '../models/ErrorLog';
-import { formatTextForBanglaSpeech } from './voiceReplyService';
+import SystemSettings from '../models/SystemSettings';
+import VoiceCallAudio, { VoiceCallCategory } from '../models/VoiceCallAudio';
+import { formatTextForBanglaSpeech, synthesizeBanglaFemaleVoice } from './voiceReplyService';
 
 const recordVoiceCallDiagnostic = async (message: string, details?: any) => {
   try {
@@ -32,6 +34,8 @@ export interface AlarmVoiceCallParams {
   isMeeting?: boolean;
   isWakeup?: boolean;
   category?: string;
+  forceAudioUrl?: string;
+  forceScriptText?: string;
 }
 
 export interface AlarmVoiceCallResult {
@@ -40,9 +44,33 @@ export interface AlarmVoiceCallResult {
   recipient?: string;
   requestId?: string;
   scriptText?: string;
+  audioUrl?: string;
+  deliveryMethod?: 'direct_audio_url' | 'direct_tts';
   reason?: string;
   responseData?: any;
 }
+
+export const getPublicVoiceAudioUrl = (clipId: string): string => {
+  const publicBase = (
+    process.env.BACKEND_PUBLIC_URL ||
+    process.env.PUBLIC_URL ||
+    'https://smritilife.com'
+  ).replace(/\/+$/, '');
+  return `${publicBase}/api/voice-audio/clip/${clipId}.mp3`;
+};
+
+export const resolveVoiceCallCategory = (params: {
+  isSehri?: boolean;
+  isMeeting?: boolean;
+  isWakeup?: boolean;
+  category?: string;
+}): VoiceCallCategory => {
+  if (params.isSehri) return 'sehri';
+  if (params.isMeeting || params.category === 'meeting') return 'meeting';
+  if (params.category === 'medicine') return 'medicine';
+  if (params.isWakeup || params.category === 'wakeup' || params.category === 'alarm') return 'wakeup';
+  return 'general';
+};
 
 /**
  * Normalize Bangladeshi mobile number to 11-digit local format (01XXXXXXXXX).
@@ -66,7 +94,7 @@ export const normalizeBDCallNumber = (rawPhone: string): string | null => {
 };
 
 /**
- * Build a crisp, speech-friendly Bengali script for wakeup/alarm phone calls.
+ * Build a crisp, speech-friendly Bengali script for wakeup/alarm/reminder phone calls.
  */
 export const buildAlarmVoiceScript = (params: {
   title: string;
@@ -132,54 +160,37 @@ export const getActiveAwajSender = async (apiToken: string, forceRefresh: boolea
         Authorization: `Bearer ${apiToken}`,
         Accept: 'application/json'
       },
-      signal: AbortSignal.timeout(10000)
+      signal: AbortSignal.timeout(8000)
     });
 
-    const json = (await res.json()) as any;
     if (!res.ok) {
-      console.warn('[VoiceCallService] GET /senders failed:', res.status, JSON.stringify(json));
+      const errText = await res.text().catch(() => '');
+      console.warn(`[VoiceCallService] Failed to fetch Awaj senders (${res.status}): ${errText}`);
       return null;
     }
 
-    const rawList: any[] = Array.isArray(json?.data)
-      ? json.data
-      : Array.isArray(json?.senders)
-        ? json.senders
-        : Array.isArray(json)
-          ? json
+    const payload = (await res.json()) as any;
+    const senders: any[] = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload?.senders)
+          ? payload.senders
           : [];
 
-    if (rawList.length === 0) {
-      console.warn('[VoiceCallService] No senders returned by GET /senders:', JSON.stringify(json));
-      return null;
+    const active = senders.find((s) => s?.isActive === true) || senders[0];
+    const callingNumber = active?.callingNumber || active?.calling_number || active?.number || active?.sender;
+
+    if (callingNumber && typeof callingNumber === 'string') {
+      cachedSender = {
+        value: callingNumber.trim(),
+        expiresAt: Date.now() + SENDER_CACHE_TTL_MS
+      };
+      return cachedSender.value;
     }
 
-    const activeEntry =
-      rawList.find(item => String(item?.status || '').toLowerCase() === 'active' || item?.is_active === true) ||
-      rawList[0];
-
-    const senderVal =
-      typeof activeEntry === 'string'
-        ? activeEntry.trim()
-        : String(
-            activeEntry?.callingNumber ||
-              activeEntry?.sender ||
-              activeEntry?.number ||
-              activeEntry?.phone ||
-              activeEntry?.caller_id ||
-              ''
-          ).trim();
-
-    if (!senderVal) {
-      console.warn('[VoiceCallService] Could not extract sender field from:', JSON.stringify(activeEntry));
-      return null;
-    }
-
-    cachedSender = {
-      value: senderVal,
-      expiresAt: Date.now() + SENDER_CACHE_TTL_MS
-    };
-    return senderVal;
+    console.warn('[VoiceCallService] No active callingNumber returned by GET /api/senders:', JSON.stringify(payload));
+    return null;
   } catch (err: any) {
     console.error('[VoiceCallService] Error fetching Awaj senders:', err?.message || err);
     return null;
@@ -187,21 +198,133 @@ export const getActiveAwajSender = async (apiToken: string, forceRefresh: boolea
 };
 
 /**
- * Place an automated Bengali Direct-TTS Voice Call via AwajDigital for wakeup / alarm reminders.
+ * Resolve free audio URL (Admin static clip if pinned, otherwise free Edge-TTS dynamic MP3)
+ * so AwajDigital never charges per-call AI TTS generation fees.
  */
-export const triggerAwajAlarmVoiceCall = async (
-  params: AlarmVoiceCallParams
-): Promise<AlarmVoiceCallResult> => {
+const resolveFreeCallAudio = async (params: AlarmVoiceCallParams): Promise<{
+  audioUrl?: string;
+  scriptText: string;
+  mode: 'forced_url' | 'admin_static' | 'edge_dynamic' | 'awaj_direct_tts';
+}> => {
+  const fallbackScript = params.forceScriptText || buildAlarmVoiceScript({
+    title: params.title,
+    userName: params.userName,
+    honorific: params.honorific,
+    isSehri: params.isSehri,
+    isMeeting: params.isMeeting,
+    isWakeup: params.isWakeup,
+    category: params.category
+  });
+
+  if (params.forceAudioUrl) {
+    return {
+      audioUrl: params.forceAudioUrl,
+      scriptText: fallbackScript,
+      mode: 'forced_url'
+    };
+  }
+
+  let voiceCallMode: 'edge_dynamic' | 'admin_static_only' | 'awaj_direct_tts' = 'edge_dynamic';
+  try {
+    if (mongoose.connection.readyState === 1) {
+      const settings = await SystemSettings.findOne().select('voiceCallMode').lean();
+      if (settings?.voiceCallMode) {
+        voiceCallMode = settings.voiceCallMode;
+      }
+    }
+  } catch {
+    // default edge_dynamic
+  }
+
+  if (voiceCallMode === 'awaj_direct_tts') {
+    return { scriptText: fallbackScript, mode: 'awaj_direct_tts' };
+  }
+
+  const callCategory = resolveVoiceCallCategory(params);
+
+  // 1. Check if Admin activated a reusable static audio clip for this category
+  try {
+    if (mongoose.connection.readyState === 1) {
+      let staticClip = await VoiceCallAudio.findOne({
+        callCategory,
+        isActiveForCategory: true,
+        isDynamicTemp: false
+      })
+        .select('_id title scriptText')
+        .sort({ updatedAt: -1 })
+        .lean();
+
+      if (!staticClip && voiceCallMode === 'admin_static_only' && callCategory !== 'general') {
+        staticClip = await VoiceCallAudio.findOne({
+          callCategory: 'general',
+          isActiveForCategory: true,
+          isDynamicTemp: false
+        })
+          .select('_id title scriptText')
+          .sort({ updatedAt: -1 })
+          .lean();
+      }
+
+      if (staticClip) {
+        return {
+          audioUrl: getPublicVoiceAudioUrl(staticClip._id.toString()),
+          scriptText: staticClip.scriptText || fallbackScript,
+          mode: 'admin_static'
+        };
+      }
+    }
+  } catch (err: any) {
+    console.warn('[VoiceCallService] Admin static clip lookup error:', err?.message || err);
+  }
+
+  // 2. Generate personalized Bengali MP3 for FREE using Edge-TTS (or Google TTS fallback) and host at public URL
+  try {
+    const synth = await synthesizeBanglaFemaleVoice(fallbackScript);
+    if (synth && synth.buffer && synth.buffer.length > 256 && mongoose.connection.readyState === 1) {
+      const tempDoc = await VoiceCallAudio.create({
+        title: `Auto Call (${callCategory})`,
+        callCategory,
+        scriptText: synth.speechText || fallbackScript,
+        voiceName: 'bn-BD-NabanitaNeural',
+        sourceType: 'edge-tts',
+        audioBase64: synth.buffer.toString('base64'),
+        mimeType: synth.mimeType || 'audio/mpeg',
+        fileSizeBytes: synth.buffer.length,
+        engine: synth.engine,
+        isActiveForCategory: false,
+        isDynamicTemp: true,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+      });
+
+      return {
+        audioUrl: getPublicVoiceAudioUrl(tempDoc._id.toString()),
+        scriptText: synth.speechText || fallbackScript,
+        mode: 'edge_dynamic'
+      };
+    }
+  } catch (err: any) {
+    console.warn('[VoiceCallService] Free Edge-TTS audio generation failed:', err?.message || err);
+  }
+
+  return { scriptText: fallbackScript, mode: 'awaj_direct_tts' };
+};
+
+/**
+ * Trigger an outbound AwajDigital voice call.
+ * Uses free Edge-TTS / Admin static audio via POST /api/broadcasts/direct (audio_url)
+ * so no Awaj TTS generation fee is billed, falling back to /direct-tts only if URL broadcast fails.
+ */
+export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): Promise<AlarmVoiceCallResult> => {
   const apiToken = (process.env.AWAJ_API_TOKEN || '').trim();
   if (!apiToken) {
-    console.warn('[VoiceCallService] Skipping voice call - AWAJ_API_TOKEN is missing in server .env');
+    console.log('[VoiceCallService] AWAJ_API_TOKEN not set - skipping voice call.');
     await recordVoiceCallDiagnostic('AwajDigital alarm voice call skipped: AWAJ_API_TOKEN is missing in .env');
     return { success: false, reason: 'missing_api_token' };
   }
 
   const recipient = normalizeBDCallNumber(params.phone);
   if (!recipient) {
-    console.warn(`[VoiceCallService] Skipping voice call - invalid BD number: ${params.phone}`);
+    console.warn(`[VoiceCallService] Invalid BD phone number for voice call: "${params.phone}"`);
     await recordVoiceCallDiagnostic(`AwajDigital alarm voice call skipped: invalid BD phone (${params.phone})`);
     return { success: false, reason: 'invalid_phone' };
   }
@@ -213,19 +336,91 @@ export const triggerAwajAlarmVoiceCall = async (
     return { success: false, reason: 'no_active_sender' };
   }
 
-  const scriptText = buildAlarmVoiceScript({
-    title: params.title,
-    userName: params.userName,
-    honorific: params.honorific,
-    isSehri: params.isSehri,
-    isMeeting: params.isMeeting,
-    isWakeup: params.isWakeup,
-    category: params.category
-  });
-
+  const resolvedAudio = await resolveFreeCallAudio(params);
   const rawReqId = `smriti_alarm_${params.reminderId || 'adhoc'}_${Date.now()}`;
   const requestId = rawReqId.length >= 16 ? rawReqId : rawReqId.padEnd(16, '0');
 
+  // Primary: POST /api/broadcasts/direct with free Edge-TTS / Admin static audio_url
+  if (resolvedAudio.audioUrl) {
+    try {
+      const directRes = await fetch(`${AWAJ_BASE_URL}/broadcasts/direct`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          request_id: requestId,
+          audio_url: resolvedAudio.audioUrl,
+          sender,
+          phone_numbers: [recipient]
+        }),
+        signal: AbortSignal.timeout(15000)
+      });
+
+      const directData = (await directRes.json().catch(() => ({}))) as any;
+
+      if (directRes.ok) {
+        console.log(
+          `📞 [VoiceCallService] Free-audio voice call queued via /broadcasts/direct (${resolvedAudio.mode}) to ${recipient} (Sender: ${sender}, Audio: ${resolvedAudio.audioUrl})`
+        );
+        return {
+          success: true,
+          sender,
+          recipient,
+          requestId,
+          scriptText: resolvedAudio.scriptText,
+          audioUrl: resolvedAudio.audioUrl,
+          deliveryMethod: 'direct_audio_url',
+          responseData: directData
+        };
+      }
+
+      console.warn(
+        `[VoiceCallService] Awaj /broadcasts/direct failed (${directRes.status}) for ${recipient}:`,
+        JSON.stringify(directData)
+      );
+      await recordVoiceCallDiagnostic(
+        `AwajDigital /broadcasts/direct failed (${directRes.status}) for ${recipient} (${resolvedAudio.audioUrl})`,
+        directData
+      );
+
+      if (params.forceAudioUrl) {
+        return {
+          success: false,
+          sender,
+          recipient,
+          requestId,
+          scriptText: resolvedAudio.scriptText,
+          audioUrl: resolvedAudio.audioUrl,
+          deliveryMethod: 'direct_audio_url',
+          reason: `http_${directRes.status}`,
+          responseData: directData
+        };
+      }
+    } catch (directErr: any) {
+      console.error(`[VoiceCallService] Awaj /broadcasts/direct exception for ${recipient}:`, directErr?.message || directErr);
+      await recordVoiceCallDiagnostic(
+        `AwajDigital /broadcasts/direct exception for ${recipient}: ${directErr?.message || directErr}`
+      );
+      if (params.forceAudioUrl) {
+        return {
+          success: false,
+          sender,
+          recipient,
+          requestId,
+          scriptText: resolvedAudio.scriptText,
+          audioUrl: resolvedAudio.audioUrl,
+          deliveryMethod: 'direct_audio_url',
+          reason: directErr?.message || 'network_error'
+        };
+      }
+    }
+  }
+
+  // Fallback: POST /api/broadcasts/direct-tts
+  const fallbackReqId = `${requestId}_tts`;
   try {
     const res = await fetch(`${AWAJ_BASE_URL}/broadcasts/direct-tts`, {
       method: 'POST',
@@ -235,10 +430,10 @@ export const triggerAwajAlarmVoiceCall = async (
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        request_id: requestId,
+        request_id: fallbackReqId,
         sender,
         phone_numbers: [recipient],
-        texts: [scriptText]
+        texts: [resolvedAudio.scriptText]
       }),
       signal: AbortSignal.timeout(12000)
     });
@@ -255,20 +450,22 @@ export const triggerAwajAlarmVoiceCall = async (
         success: false,
         sender,
         recipient,
-        requestId,
-        scriptText,
+        requestId: fallbackReqId,
+        scriptText: resolvedAudio.scriptText,
+        deliveryMethod: 'direct_tts',
         reason: `http_${res.status}`,
         responseData: data
       };
     }
 
-    console.log(`📞 [VoiceCallService] Alarm voice call queued via AwajDigital to ${recipient} (Sender: ${sender}, Req: ${requestId})`);
+    console.log(`📞 [VoiceCallService] Voice call queued via /broadcasts/direct-tts fallback to ${recipient} (Sender: ${sender}, Req: ${fallbackReqId})`);
     return {
       success: true,
       sender,
       recipient,
-      requestId,
-      scriptText,
+      requestId: fallbackReqId,
+      scriptText: resolvedAudio.scriptText,
+      deliveryMethod: 'direct_tts',
       responseData: data
     };
   } catch (err: any) {
@@ -278,8 +475,9 @@ export const triggerAwajAlarmVoiceCall = async (
       success: false,
       sender,
       recipient,
-      requestId,
-      scriptText,
+      requestId: fallbackReqId,
+      scriptText: resolvedAudio.scriptText,
+      deliveryMethod: 'direct_tts',
       reason: err?.message || 'network_error'
     };
   }

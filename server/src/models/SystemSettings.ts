@@ -22,6 +22,7 @@ export interface ISystemSettings extends Document {
   maintenanceAllowedIps?: string[];
   facebookAppId?: string;
   facebookAppSecret?: string;
+  voiceCallMode?: 'edge_dynamic' | 'admin_static_only' | 'awaj_direct_tts';
 }
 
 const SystemSettingsSchema: Schema = new Schema(
@@ -47,6 +48,11 @@ const SystemSettingsSchema: Schema = new Schema(
     maintenanceAllowedIps: { type: [String], default: [] },
     facebookAppId: { type: String, default: '' },
     facebookAppSecret: { type: String, default: '' },
+    voiceCallMode: {
+      type: String,
+      enum: ['edge_dynamic', 'admin_static_only', 'awaj_direct_tts'],
+      default: 'edge_dynamic'
+    },
   },
   { timestamps: true }
 );
