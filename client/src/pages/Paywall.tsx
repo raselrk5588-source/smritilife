@@ -5,9 +5,16 @@ import toast from 'react-hot-toast';
 
 export default function Paywall() {
   const [isProcessing, setIsProcessing] = useState(false);
+  const urlPhoneRaw = new URLSearchParams(window.location.search).get('phone') || '';
+  const initialPhone = urlPhoneRaw || localStorage.getItem('userMobile') || localStorage.getItem('pendingMsisdn') || '';
+  const [msisdn, setMsisdn] = useState(initialPhone);
+  const isLoggedIn = Boolean(localStorage.getItem('token'));
 
   const trialEndDateStr = localStorage.getItem('trialEndDate');
-  const isTrialExpired = Boolean(trialEndDateStr && new Date() >= new Date(trialEndDateStr));
+  const isTrialExpired = Boolean(
+    (trialEndDateStr && new Date() >= new Date(trialEndDateStr)) ||
+    (!isLoggedIn && urlPhoneRaw)
+  );
 
   useEffect(() => {
     // Adjust font size for web view
@@ -30,10 +37,20 @@ export default function Paywall() {
 
   // Unified Subscription Handler (bKash & Robi via bdapps Charging SDK)
   const handleStartSubscription = async () => {
+    const cleanedPhone = msisdn.trim().replace(/[^\d]/g, '').replace(/^88(?=01)/, '');
+    if (!isLoggedIn && !/^01[3-9]\d{8}$/.test(cleanedPhone)) {
+      toast.error('অনুগ্রহ করে আপনার সঠিক ১১ ডিজিটের WhatsApp / মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)');
+      return;
+    }
+
     setIsProcessing(true);
     toast.loading('পেমেন্ট গেটওয়েতে পাঠানো হচ্ছে...', { id: 'gatewayRedirect' });
 
     try {
+      if (cleanedPhone) {
+        localStorage.setItem('pendingMsisdn', cleanedPhone);
+      }
+
       const token = localStorage.getItem('token');
       const headers: Record<string, string> = {
         'Content-Type': 'application/json'
@@ -48,7 +65,8 @@ export default function Paywall() {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          redirectUrl
+          redirectUrl,
+          msisdn: /^01[3-9]\d{8}$/.test(cleanedPhone) ? cleanedPhone : undefined
         })
       });
 
@@ -169,7 +187,25 @@ export default function Paywall() {
             </div>
           </div>
 
-          {/* Direct Subscription Info */}
+          {/* Direct Subscription Info & Phone Input for WhatsApp-only users */}
+          {!isLoggedIn && (
+            <div className="mb-4 space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">
+                আপনার WhatsApp / মোবাইল নম্বর (১১ ডিজিট)
+              </label>
+              <input
+                type="tel"
+                value={msisdn}
+                onChange={(e) => setMsisdn(e.target.value)}
+                placeholder="017XXXXXXXX"
+                className="w-full px-4 py-3 rounded-2xl border border-slate-200 bg-slate-50 text-sm font-bold text-slate-800 focus:outline-none focus:border-[#0A7756]"
+              />
+              <p className="text-[10px] text-slate-500">
+                পেমেন্টের পর এই পেজ থেকেই আপনার প্রোফাইল সম্পন্ন করে নিতে পারবেন।
+              </p>
+            </div>
+          )}
+
           <div className="mb-5 p-3.5 bg-emerald-50/70 border border-emerald-100 rounded-2xl text-center">
             <p className="text-xs font-semibold text-emerald-800 leading-relaxed">
               পরবর্তী অফিসিয়াল গেটওয়ে পেজে বিকাশ বা রবি/এয়ারটেল সিলেক্ট করে ১-ক্লিকে সাবস্ক্রিপশন সম্পন্ন করুন।

@@ -2121,52 +2121,136 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         // WhatsApp cloud API sends number with country code without +
         // Using a regex to match the end of the number is safer to find the user
         const shortNumber = fromNumber.length > 10 ? fromNumber.slice(-10) : fromNumber;
-        const user = await User.findOne({
+        let user = await User.findOne({
           $or: [
             { whatsapp: { $regex: new RegExp(shortNumber + '$') } },
             { mobile: { $regex: new RegExp(shortNumber + '$') } }
           ]
         });
 
-        const access = checkUserAccess(user);
+        let access = checkUserAccess(user);
+
+        // Auto-start 3-day free trial immediately when a new user messages on WhatsApp
+        if (!user || (!access.hasAccess && !access.isExpired)) {
+          const sysSettings = await SystemSettings.findOne().select('isTrialEnabled trialDays').lean();
+          const isTrialEnabled = sysSettings?.isTrialEnabled !== false;
+          const trialDays = Number(sysSettings?.trialDays) > 0 ? Number(sysSettings?.trialDays) : 3;
+
+          if (isTrialEnabled) {
+            const waProfileName = String(value?.contacts?.[0]?.profile?.name || '').trim();
+            const cleanLocalMobile = normalizeMobile(fromNumber) || cleanFrom;
+            const trialStart = new Date();
+            const trialEnd = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000);
+
+            if (!user) {
+              try {
+                user = await User.create({
+                  name: waProfileName || 'নতুন ব্যবহারকারী',
+                  mobile: cleanLocalMobile,
+                  whatsapp: fromNumber,
+                  email: `${cleanLocalMobile}@smritilife.com`,
+                  isSubscribed: false,
+                  isProfileCompleted: false,
+                  isTrialUsed: true,
+                  trialStartDate: trialStart,
+                  trialEndDate: trialEnd,
+                  deviceIds: []
+                });
+              } catch (createErr: any) {
+                // Handle concurrent webhook race cleanly
+                user = await User.findOne({
+                  $or: [
+                    { whatsapp: { $regex: new RegExp(shortNumber + '$') } },
+                    { mobile: { $regex: new RegExp(shortNumber + '$') } }
+                  ]
+                });
+                if (!user) throw createErr;
+              }
+            } else {
+              user.trialStartDate = trialStart;
+              user.trialEndDate = trialEnd;
+              user.isTrialUsed = true;
+              if (!user.whatsapp) user.whatsapp = fromNumber;
+              if (!user.mobile && cleanLocalMobile) user.mobile = cleanLocalMobile;
+              if ((!user.name || user.name === 'নতুন ব্যবহারকারী') && waProfileName) {
+                user.name = waProfileName;
+              }
+              await user.save();
+            }
+
+            access = checkUserAccess(user);
+            console.log(`🎉 [WhatsApp-Onboarding] Auto-started ${trialDays}-day free trial for ${fromNumber} (${cleanLocalMobile})`);
+
+            const trimmedInitialMsg = (userMessage || '').trim();
+            const isStarterGreeting =
+              !isAudio &&
+              !isMediaDoc &&
+              !buttonId &&
+              (!trimmedInitialMsg ||
+                /^(?:হ্যালো(?:\s*স্মৃতি)?|হাই|হায়|সালাম|আসসালামু\s*আলাইকুম(?:[,\s]*আমি\s*স্মৃতি\s*লাইফ\s*শুরু\s*করতে\s*চাই)?|শুরু(?:\s*করতে\s*চাই)?|hi|hello(?:\s*smriti)?|hey|hlw|hlo|start|get\s*started|salam|assalamu\s*alaikum)[!।.\s]*$/i.test(
+                  trimmedInitialMsg
+                ));
+
+            if (isStarterGreeting) {
+              const greetingName = waProfileName ? ` ${waProfileName}` : '';
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `🎉 *স্মৃতি লাইফে (Smriti Life) স্বাগতম${greetingName}!* 🤖\n\nআপনার *${trialDays} দিনের ফ্রি ট্রায়াল* এখনই স্বয়ংক্রিয়ভাবে শুরু হয়ে গেছে! ✅\n\nআগামী ${trialDays} দিন কোনো ফর্ম পূরণ ছাড়াই WhatsApp থেকেই সব AI সুবিধা ফ্রি ব্যবহার করতে পারবেন। মেয়াদ শেষে চালিয়ে যেতে চাইলে পেমেন্ট করে প্রোফাইল সম্পন্ন করলেই হবে।\n\n✨ *এখনই লিখে বা ভয়েস পাঠিয়ে বলুন:*\n• ⏰ "সকাল ৬টায় ঘুম থেকে তুলে দিও"\n• 💼 "কাল বিকাল ৪টায় মিটিং রিমাইন্ডার দাও"\n• 💰 "আজ বাজারে ৫০০ টাকা খরচ হলো"\n• 📝 "নোট: জরুরি কাগজপত্র আলমারিতে আছে"\n• 📄 যেকোনো PDF/ছবি পাঠিয়ে বলুন *"word করে দাও"* বা সেভ করুন\n\nবলুন, আজ কীভাবে সাহায্য করতে পারি? 😊`
+              );
+              return;
+            } else {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `🎉 *স্মৃতি লাইফে স্বাগতম!* আপনার *${trialDays} দিনের ফ্রি ট্রায়াল* এখনই শুরু হয়েছে। আপনার অনুরোধটি দেখা হচ্ছে... ⏳`
+              );
+            }
+          }
+        }
 
         if (!user || !access.hasAccess) {
+          const cleanPayPhone = normalizeMobile(user?.mobile || user?.whatsapp || fromNumber);
+          const paywallUrl = /^01[3-9]\d{8}$/.test(cleanPayPhone)
+            ? `https://smritilife.com/paywall?phone=${cleanPayPhone}`
+            : 'https://smritilife.com/paywall';
+
           if (user && access.isExpired) {
-            // 3-Day Free Trial Expired -> Require bKash payment
-            const expiredMsg = '⚠️ *আপনার ৩ দিনের ফ্রি ট্রায়ালের মেয়াদ শেষ হয়ে গেছে!*\n\nস্মৃতি লাইফের AI রিমাইন্ডার, হিসাব খাতা ও সকল ফিচার নিরবচ্ছিন্নভাবে চালিয়ে যেতে মাত্র ১৯০ টাকায় বিকাশ দিয়ে সাবস্ক্রাইব করুন।';
+            // 3-Day Free Trial Expired -> Require bKash payment & profile completion afterwards
+            const expiredMsg =
+              '⚠️ *আপনার ৩ দিনের ফ্রি ট্রায়ালের মেয়াদ শেষ হয়ে গেছে!*\n\nস্মৃতি লাইফের AI রিমাইন্ডার, ভয়েস কল, হিসাব খাতা ও সকল ফিচার নিরবচ্ছিন্নভাবে চালিয়ে যেতে মাত্র ১৯০ টাকায় বিকাশ দিয়ে পেমেন্ট করুন এবং আপনার প্রোফাইলটি সম্পন্ন করুন।';
             const sent = await sendMetaWhatsAppCtaUrl(
               fromNumber,
               expiredMsg,
               'বিকাশ পেমেন্ট করুন',
-              'https://smritilife.com/paywall',
+              paywallUrl,
               'স্মৃতি লাইফ (SmritiLife)',
-              'bKash পেমেন্ট করে সার্ভিস চালু রাখুন'
+              'পেমেন্ট ও প্রোফাইল সম্পন্ন করে চালু রাখুন'
             );
 
             if (!sent) {
               await sendMetaWhatsAppMessage(
                 fromNumber,
-                `${expiredMsg}\n\n👉 সাবস্ক্রাইব করতে ক্লিক করুন: https://smritilife.com/paywall`
+                `${expiredMsg}\n\n👉 পেমেন্ট করতে ক্লিক করুন: ${paywallUrl}`
               );
             }
             return;
           }
 
-          // Unregistered or Profile not completed yet -> 3 Days Free Trial invite
-          const newMsg = 'স্বাগতম স্মৃতি লাইফে (Smriti Life)! 🤖\n\n৩ দিন সম্পূর্ণ বিনামূল্যে সকল এআই ফিচার ব্যবহার করতে নিচের বাটনে ক্লিক করে আপনার প্রোফাইল সম্পন্ন করুন:';
+          // Fallback when global free trial is disabled by Admin
+          const newMsg =
+            'স্বাগতম স্মৃতি লাইফে (Smriti Life)! 🤖\n\nস্মৃতি লাইফের সকল AI ফিচার চালু করতে নিচের বাটনে ক্লিক করে সাবস্ক্রিপশন ও প্রোফাইল সম্পন্ন করুন:';
           const sent = await sendMetaWhatsAppCtaUrl(
             fromNumber,
             newMsg,
-            '৩ দিন ফ্রি ট্রায়াল নিন',
-            'https://smritilife.com/complete-profile',
+            'সাবস্ক্রাইব করুন',
+            paywallUrl,
             'স্মৃতি লাইফ (SmritiLife)',
-            'প্রোফাইল পূরণ করে ফ্রি ট্রায়াল নিন'
+            'সাবস্ক্রাইব করে স্মৃতি লাইফ শুরু করুন'
           );
 
           if (!sent) {
             await sendMetaWhatsAppMessage(
               fromNumber,
-              `${newMsg}\n\n👉 ৩ দিন ফ্রি ট্রায়াল শুরু করুন: https://smritilife.com/complete-profile`
+              `${newMsg}\n\n👉 শুরু করতে ক্লিক করুন: ${paywallUrl}`
             );
           }
           return;

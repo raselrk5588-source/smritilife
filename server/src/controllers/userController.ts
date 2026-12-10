@@ -57,12 +57,16 @@ export const updateProfile = async (req: Request, res: Response) => {
 
     if (updateData.name) {
       updateData.name = String(updateData.name).trim();
+      if (updateData.name && updateData.name !== 'নতুন ব্যবহারকারী' && updateData.name !== 'রবি ব্যবহারকারী') {
+        updateData.isProfileCompleted = true;
+      }
     }
 
     let whatsappChanged = false;
     if (updateData.whatsapp) {
       const wClean = normalizeMobile(String(updateData.whatsapp));
-      whatsappChanged = existing.whatsapp !== wClean;
+      const prevClean = normalizeMobile(existing.whatsapp || existing.mobile || '');
+      whatsappChanged = prevClean !== wClean;
       updateData.whatsapp = wClean;
 
       if (!existing.mobile) {
