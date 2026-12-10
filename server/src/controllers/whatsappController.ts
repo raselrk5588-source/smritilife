@@ -2187,7 +2187,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               !isMediaDoc &&
               !buttonId &&
               (!trimmedInitialMsg ||
-                /^(?:হ্যালো(?:\s*স্মৃতি)?|হাই|হায়|সালাম|আসসালামু\s*আলাইকুম(?:[,\s]*আমি\s*স্মৃতি\s*লাইফ\s*শুরু\s*করতে\s*চাই)?|শুরু(?:\s*করতে\s*চাই)?|hi|hello(?:\s*smriti)?|hey|hlw|hlo|start|get\s*started|salam|assalamu\s*alaikum)[!।.\s]*$/i.test(
+                /^\/(?:start|help)(?:\s+smritilife)?$/i.test(trimmedInitialMsg) ||
+                /^(?:হ্যালো(?:\s*স্মৃতি)?|হেলো(?:\s*স্মৃতি)?|হাই|হায়|সালাম|আসসালামু\s*আলাইকুম(?:[,\s]*আমি\s*স্মৃতি\s*লাইফ\s*শুরু\s*করতে\s*চাই)?|শুরু(?:\s*করতে\s*চাই)?|hi|hello(?:\s*smriti)?|hey|hlw|hlo|start|get\s*started|salam|assalamu\s*alaikum)(?:\s+(?:smritilife|স্মৃতি(?:\s*লাইফ)?))?[!।.\s]*$/i.test(
                   trimmedInitialMsg
                 ));
 
