@@ -633,89 +633,103 @@ async function getGeminiApiKey(): Promise<string | null> {
 }
 
 /**
- * Use Gemini 2.5 Flash Vision to tightly detect an NID/ID card/document bounding box,
+ * Use Gemini Vision to tightly detect an NID/ID card/document bounding box,
  * determine exact clockwise rotation needed to make it upright & horizontal, and identify front vs back.
  */
 async function analyzeCardCropAndOrientation(previewJpegBuffer: Buffer): Promise<SmartCardAnalysis | null> {
   const apiKey = await getGeminiApiKey();
   if (!apiKey) return null;
 
-  try {
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
-      generationConfig: {
-        temperature: 0,
-        maxOutputTokens: 300,
-        responseMimeType: 'application/json'
-      }
-    });
-
-    const prompt = `Analyze this photo carefully.
+  const prompt = `Analyze this photo of a card/document carefully.
 Task:
-1. Determine if this photo contains an ID card (such as Bangladesh NID / Smart Card, Driving License, Passport, Debit/Credit card, Birth Certificate, or rectangular document) photographed on a background (table, desk, bed, hand, floor, etc.).
-2. Find the tight bounding box "box_2d" of ONLY the card/document itself (strictly excluding the table/background around it), using normalized coordinates [ymin, xmin, ymax, xmax] on a 0 to 1000 scale (0 = top/left edge, 1000 = bottom/right edge).
-3. Determine the exact clockwise rotation in degrees ("rotationDegrees": 0, 90, 180, or 270) needed to make the card/document text upright and readable horizontally from left to right:
-   - 0: text is already upright left-to-right.
-   - 90: the top header of the card is currently on the LEFT side (rotating 90° clockwise makes it upright).
-   - 270: the top header of the card is currently on the RIGHT side (rotating 270° clockwise / 90° counter-clockwise makes it upright).
-   - 180: the card is upside down.
-4. Identify "side":
-   - "front": if it has a person's portrait photo or "National ID Card" / "জাতীয় পরিচয়পত্র" header.
-   - "back": if it has a barcode, address ("ঠিকানা"), blood group, or MRZ lines (like I<BGD...).
-   - "unknown": otherwise.
+1. "isCardOrDocument": true if this photo contains an ID card / NID / Smart Card / License / Passport / rectangular card or document.
+2. "side": "front" (person's face photo or National ID header), "back" (black barcode strip, address, or MRZ lines like I<BGD<<<), or "unknown".
+3. "box_2d": tight bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale) of ONLY the card itself (strictly excluding table/desk/bed/background).
+4. "topEdgeLocation": Look at the raw input image AS-IS (do NOT rotate mentally). Which edge of the photo ("top", "bottom", "left", or "right") is the TOP of the card closest to?
+   - For FRONT of an ID card: the TOP of the card is the header ("National ID Card" / "গণপ্রজাতন্ত্রী বাংলাদেশ সরকার") and the top of the person's head.
+   - For BACK of an ID card: the TOP of the card is the wide black BARCODE strip (the 3 lines of "<<<" MRZ text are at the BOTTOM of the card).
+   Answer ONLY which edge of the current photo ("top" | "bottom" | "left" | "right") the card's TOP edge (header or barcode) is on!
 
 Return ONLY valid JSON:
-{"isCardOrDocument": true, "side": "front", "rotationDegrees": 270, "box_2d": [120, 100, 880, 890]}`;
+{"isCardOrDocument": true, "side": "front", "topEdgeLocation": "right", "box_2d": [230, 114, 856, 915]}`;
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Gemini card crop timeout')), 12000)
-    );
+  const edgeToRotation: Record<string, 0 | 90 | 180 | 270> = {
+    top: 0,
+    left: 90,
+    bottom: 180,
+    right: 270
+  };
 
-    const res: any = await Promise.race([
-      model.generateContent([
-        prompt,
-        {
-          inlineData: {
-            mimeType: 'image/jpeg',
-            data: previewJpegBuffer.toString('base64')
-          }
+  const genAI = new GoogleGenerativeAI(apiKey);
+  const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+
+  for (const modelName of modelCandidates) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: 1024,
+          responseMimeType: 'application/json'
         }
-      ]),
-      timeoutPromise
-    ]);
+      });
 
-    const rawText = (res?.response?.text?.() || '').trim();
-    const cleanJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-    const match = cleanJson.match(/\{[\s\S]*\}/);
-    if (!match) return null;
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Gemini card crop timeout (${modelName})`)), 15000)
+      );
 
-    const parsed = JSON.parse(match[0]);
-    const validRotations = [0, 90, 180, 270];
-    const rotationDegrees = validRotations.includes(Number(parsed.rotationDegrees))
-      ? (Number(parsed.rotationDegrees) as 0 | 90 | 180 | 270)
-      : 0;
-    const side: 'front' | 'back' | 'unknown' =
-      parsed.side === 'front' ? 'front' : parsed.side === 'back' ? 'back' : 'unknown';
+      const res: any = await Promise.race([
+        model.generateContent([
+          prompt,
+          {
+            inlineData: {
+              mimeType: 'image/jpeg',
+              data: previewJpegBuffer.toString('base64')
+            }
+          }
+        ]),
+        timeoutPromise
+      ]);
 
-    let box_2d: [number, number, number, number] | undefined;
-    if (Array.isArray(parsed.box_2d) && parsed.box_2d.length === 4) {
-      const nums = parsed.box_2d.map((n: any) => Number(n));
-      if (nums.every((n: number) => Number.isFinite(n) && n >= 0 && n <= 1000)) {
-        box_2d = [nums[0], nums[1], nums[2], nums[3]];
+      const rawText = (res?.response?.text?.() || '').trim();
+      const cleanJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const match = cleanJson.match(/\{[\s\S]*\}/);
+      if (!match) continue;
+
+      const parsed = JSON.parse(match[0]);
+      const validRotations = [0, 90, 180, 270];
+      let rotationDegrees: 0 | 90 | 180 | 270 = 0;
+
+      if (typeof parsed.topEdgeLocation === 'string' && parsed.topEdgeLocation.toLowerCase() in edgeToRotation) {
+        rotationDegrees = edgeToRotation[parsed.topEdgeLocation.toLowerCase()];
+      } else if (validRotations.includes(Number(parsed.rotationDegrees))) {
+        rotationDegrees = Number(parsed.rotationDegrees) as 0 | 90 | 180 | 270;
       }
-    }
 
-    return {
-      isCardOrDocument: Boolean(parsed.isCardOrDocument),
-      side,
-      rotationDegrees,
-      box_2d
-    };
-  } catch (err: any) {
-    console.warn('[SmartCardCrop] Gemini analysis skipped/failed:', err?.message || err);
-    return null;
+      const side: 'front' | 'back' | 'unknown' =
+        parsed.side === 'front' ? 'front' : parsed.side === 'back' ? 'back' : 'unknown';
+
+      let box_2d: [number, number, number, number] | undefined;
+      const rawBox = Array.isArray(parsed.box_2d?.[0]) ? parsed.box_2d[0] : parsed.box_2d;
+      if (Array.isArray(rawBox) && rawBox.length === 4) {
+        const nums = rawBox.map((n: any) => Number(n));
+        if (nums.every((n: number) => Number.isFinite(n) && n >= 0 && n <= 1000)) {
+          box_2d = [nums[0], nums[1], nums[2], nums[3]];
+        }
+      }
+
+      return {
+        isCardOrDocument: Boolean(parsed.isCardOrDocument),
+        side,
+        rotationDegrees,
+        box_2d
+      };
+    } catch (err: any) {
+      console.warn(`[SmartCardCrop] ${modelName} failed:`, err?.status || err?.message || err);
+    }
   }
+
+  return null;
 }
 
 /**
@@ -766,14 +780,11 @@ async function smartCropAndOrientImage(
         const boxWFrac = (xmax - xmin) / 1000;
         const areaFrac = boxWFrac * boxHFrac;
 
-        if (boxWFrac >= 0.18 && boxHFrac >= 0.18 && areaFrac <= 0.96) {
-          // Tiny 0.5% outward padding so rounded card edges aren't shaved off
-          const padX = Math.round(baseW * 0.005);
-          const padY = Math.round(baseH * 0.005);
-          const left = Math.max(0, Math.round((xmin / 1000) * baseW) - padX);
-          const top = Math.max(0, Math.round((ymin / 1000) * baseH) - padY);
-          const right = Math.min(baseW, Math.round((xmax / 1000) * baseW) + padX);
-          const bottom = Math.min(baseH, Math.round((ymax / 1000) * baseH) + padY);
+        if (boxWFrac >= 0.18 && boxHFrac >= 0.18 && areaFrac <= 0.98) {
+          const left = Math.max(0, Math.round((xmin / 1000) * baseW));
+          const top = Math.max(0, Math.round((ymin / 1000) * baseH));
+          const right = Math.min(baseW, Math.round((xmax / 1000) * baseW));
+          const bottom = Math.min(baseH, Math.round((ymax / 1000) * baseH));
           const cropW = right - left;
           const cropH = bottom - top;
 
