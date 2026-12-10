@@ -476,10 +476,82 @@ export function isGenericResizePrompt(rawText: string): boolean {
   );
 }
 
+const PORTRAIT_ID_PRESETS = new Set(['pp_bd', 'pp_intl', 'pp_us', 'stamp', 'job_photo']);
+
+/**
+ * Detect main person's head bounding box (top of hair to chin) using Gemini Vision
+ * so full-body or wide photos are automatically cropped to clean studio head-and-shoulders framing!
+ */
+async function detectPersonHeadBox(previewJpegBuffer: Buffer): Promise<[number, number, number, number] | null> {
+  const apiKey = await getGeminiApiKey();
+  if (!apiKey) return null;
+
+  const prompt = `Detect the main person's head (from the very top of their hair to the bottom of their chin/beard) in this photo.
+Return ONLY valid JSON:
+{
+  "hasPerson": true,
+  "head_box": [ymin, xmin, ymax, xmax]
+}
+where head_box uses normalized 0 to 1000 coordinates (0 = top/left, 1000 = bottom/right) tightly enclosing ONLY the person's head (top of hair to bottom of chin, ear to ear). If no person is clearly visible, set "hasPerson": false.`;
+
+  const genAI = new GoogleGenerativeAI(apiKey);
+  const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+
+  for (const modelName of modelCandidates) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: 512,
+          responseMimeType: 'application/json'
+        }
+      });
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Gemini head detect timeout (${modelName})`)), 12000)
+      );
+
+      const res: any = await Promise.race([
+        model.generateContent([
+          prompt,
+          {
+            inlineData: {
+              mimeType: 'image/jpeg',
+              data: previewJpegBuffer.toString('base64')
+            }
+          }
+        ]),
+        timeoutPromise
+      ]);
+
+      const rawText = (res?.response?.text?.() || '').trim();
+      const cleanJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const match = cleanJson.match(/\{[\s\S]*\}/);
+      if (!match) continue;
+
+      const parsed = JSON.parse(match[0]);
+      if (!parsed.hasPerson) return null;
+
+      const rawBox = Array.isArray(parsed.head_box?.[0]) ? parsed.head_box[0] : parsed.head_box;
+      if (Array.isArray(rawBox) && rawBox.length === 4) {
+        const nums = rawBox.map((n: any) => Number(n));
+        if (nums.every((n: number) => Number.isFinite(n) && n >= 0 && n <= 1000)) {
+          return [nums[0], nums[1], nums[2], nums[3]];
+        }
+      }
+      return null;
+    } catch (err: any) {
+      console.warn(`[SmartPortraitCrop] ${modelName} failed:`, err?.status || err?.message || err);
+    }
+  }
+  return null;
+}
+
 /**
  * Resize an image buffer cleanly with Sharp.
- * Uses EXIF auto-rotate, smart attention cropping (so faces aren't chopped), DPI metadata,
- * and optional iterative KB-limit compression.
+ * Uses EXIF auto-rotate, AI head-and-shoulders framing for passport/ID photos (when full body is shown),
+ * smart attention cropping, DPI metadata, and optional iterative KB-limit compression.
  */
 export async function resizeImageBuffer(
   inputBuffer: Buffer,
@@ -492,6 +564,8 @@ export async function resizeImageBuffer(
     format?: OutputImageFormat;
     label?: string;
     baseFilename?: string;
+    presetId?: string;
+    smartPortraitCrop?: boolean;
   }
 ): Promise<ResizedImageResult> {
   const dpi = options.dpi || 300;
@@ -500,8 +574,77 @@ export async function resizeImageBuffer(
   const targetWidth = options.widthPx > 0 ? clampDim(options.widthPx) : undefined;
   const targetHeight = options.heightPx > 0 ? clampDim(options.heightPx) : undefined;
 
+  // Auto-orient EXIF first so portrait crop math works on upright pixel dimensions
+  let sourceBuffer = await sharp(inputBuffer).rotate().toBuffer();
+
+  const shouldTryPortraitCrop =
+    fit === 'cover' &&
+    Boolean(targetWidth && targetHeight) &&
+    (options.smartPortraitCrop === true ||
+      (options.smartPortraitCrop !== false &&
+        ((options.presetId && PORTRAIT_ID_PRESETS.has(options.presetId)) ||
+          /(?:passport|পাসপোর্ট|stamp|স্ট্যাম্প|teletalk|চাকরির)/i.test(options.label || ''))));
+
+  if (shouldTryPortraitCrop && targetWidth && targetHeight) {
+    try {
+      const srcMeta = await sharp(sourceBuffer).metadata();
+      const W = srcMeta.width || 0;
+      const H = srcMeta.height || 0;
+
+      if (W >= 80 && H >= 80) {
+        const preview = await sharp(sourceBuffer)
+          .resize({ width: 768, height: 768, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 80 })
+          .toBuffer();
+
+        const headBox = await detectPersonHeadBox(preview);
+        if (headBox) {
+          const [ymin, xmin, ymax, xmax] = headBox;
+          const headTop = (ymin / 1000) * H;
+          const headBottom = (ymax / 1000) * H;
+          const headH = Math.max(16, headBottom - headTop);
+          const faceCenterX = (((xmin + xmax) / 2) / 1000) * W;
+          const targetAspect = targetWidth / targetHeight;
+
+          // Standard Passport / ID head-and-shoulders framing:
+          // ~0.35 * headH headroom above hair, ~1.10 * headH below chin (down to shoulders/chest)
+          let cropH = headH * 2.45;
+          let cropW = cropH * targetAspect;
+
+          if (cropW > W) {
+            cropW = W;
+            cropH = cropW / targetAspect;
+          }
+          if (cropH > H) {
+            cropH = H;
+            cropW = cropH * targetAspect;
+          }
+
+          let top = Math.round(headTop - headH * 0.35);
+          let left = Math.round(faceCenterX - cropW / 2);
+
+          if (top < 0) top = 0;
+          if (top + cropH > H) top = Math.max(0, Math.round(H - cropH));
+          if (left < 0) left = 0;
+          if (left + cropW > W) left = Math.max(0, Math.round(W - cropW));
+
+          const extractW = Math.min(W - left, Math.max(16, Math.round(cropW)));
+          const extractH = Math.min(H - top, Math.max(16, Math.round(cropH)));
+
+          if (extractW >= 32 && extractH >= 32) {
+            sourceBuffer = await sharp(sourceBuffer)
+              .extract({ left, top, width: extractW, height: extractH })
+              .toBuffer();
+          }
+        }
+      }
+    } catch (portraitErr: any) {
+      console.warn('[SmartPortraitCrop] Fallback to standard crop:', portraitErr?.message || portraitErr);
+    }
+  }
+
   const buildPipeline = (quality: number) => {
-    let img = sharp(inputBuffer).rotate(); // Auto-orient based on EXIF
+    let img = sharp(sourceBuffer);
 
     if (targetWidth || targetHeight) {
       img = img.resize({
@@ -539,7 +682,7 @@ export async function resizeImageBuffer(
       const effectiveFormat: OutputImageFormat = format === 'png' ? 'jpeg' : format;
       for (const q of [82, 72, 62, 52, 42, 34, 26, 20]) {
         quality = q;
-        let img = sharp(inputBuffer).rotate();
+        let img = sharp(sourceBuffer);
         if (targetWidth || targetHeight) {
           img = img.resize({
             width: targetWidth,

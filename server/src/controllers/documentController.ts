@@ -548,7 +548,8 @@ export const resizeImageEndpoint = async (req: Request, res: Response) => {
       fit: resolvedFit,
       format: resolvedFormat,
       label,
-      baseFilename: fileName || 'Smriti_Resized'
+      baseFilename: fileName || 'Smriti_Resized',
+      presetId: presetId ? String(presetId) : undefined
     });
 
     res.setHeader('Content-Type', result.mimeType);
