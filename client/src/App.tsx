@@ -29,6 +29,7 @@ import Documents from './pages/Documents';
 import FCommerce from './pages/FCommerce';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import Terms from './pages/Terms';
+import WhatsAppRedirect from './pages/WhatsAppRedirect';
 import MaintenanceGuard from './components/MaintenanceGuard';
 import VisitorTracker from './components/VisitorTracker';
 
@@ -46,6 +47,10 @@ function App() {
         {/* Legal & Compliance Routes */}
         <Route path="/privacy" element={<PrivacyPolicy />} />
         <Route path="/terms" element={<Terms />} />
+
+        {/* Short Shareable WhatsApp Agent Deep-Links */}
+        <Route path="/wa" element={<WhatsAppRedirect />} />
+        <Route path="/chat" element={<WhatsAppRedirect />} />
 
         {/* Authentication Route */}
         <Route path="/auth" element={<Auth />} />
