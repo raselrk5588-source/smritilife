@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { X, Mic, MessageSquare, Calendar, Clock, BellRing, Edit, Loader2, Trash2, Send, MicOff, Volume2, VolumeX } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { requestMicrophoneStream, createSafeMediaRecorder, blobToBase64 } from '../utils/voiceRecorder';
 
 export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const [mode, setMode] = useState<'idle' | 'listening' | 'processing' | 'parsed'>('idle');
@@ -11,12 +12,15 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
   const [manualText, setManualText] = useState('');
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
   const [isSpeakingReply, setIsSpeakingReply] = useState(false);
+  const [micPermissionError, setMicPermissionError] = useState<string | null>(null);
 
   const recognitionRef = useRef<any>(null);
   const latestTranscriptRef = useRef<string>('');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const isUsingMediaRecorderRef = useRef<boolean>(false);
+  const cancelledRef = useRef<boolean>(false);
   const wasVoiceInputRef = useRef<boolean>(false);
   const replyAudioRef = useRef<HTMLAudioElement | null>(null);
   const replyAudioUrlRef = useRef<string | null>(null);
@@ -30,7 +34,9 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
       setLiveTranscript('');
       setParsedData(null);
       setManualText('');
+      setMicPermissionError(null);
       latestTranscriptRef.current = '';
+      cancelledRef.current = false;
     } else {
       stopAllRecording();
     }
@@ -102,6 +108,7 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
   };
 
   const stopAllRecording = () => {
+    cancelledRef.current = true;
     stopReplyAudio();
     try {
       if (recognitionRef.current) {
@@ -111,6 +118,10 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
         mediaRecorderRef.current = null;
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
       }
     } catch (e) {
       // Ignore cleanup error
@@ -191,14 +202,24 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
     }
   };
 
-  const startMediaRecorderFallback = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioChunksRef.current = [];
-      isUsingMediaRecorderRef.current = true;
+  const startMediaRecorderRecording = async (): Promise<boolean> => {
+    const micResult = await requestMicrophoneStream();
+    if (!micResult.stream) {
+      const msg = micResult.errorMessage || 'মাইক্রোফোন পারমিশন প্রয়োজন। দয়া করে ব্রাউজারে পারমিশন দিন।';
+      setMicPermissionError(msg);
+      toast.error(msg, { duration: 5000 });
+      setMode('idle');
+      return false;
+    }
 
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
-      const recorder = new MediaRecorder(stream, { mimeType });
+    const stream = micResult.stream;
+    mediaStreamRef.current = stream;
+    audioChunksRef.current = [];
+    isUsingMediaRecorderRef.current = true;
+    cancelledRef.current = false;
+
+    try {
+      const { recorder, mimeType } = createSafeMediaRecorder(stream);
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (event) => {
@@ -208,40 +229,45 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
       };
 
       recorder.onstop = async () => {
-        stream.getTracks().forEach((track) => track.stop());
+        if (mediaStreamRef.current) {
+          mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+          mediaStreamRef.current = null;
+        }
+        mediaRecorderRef.current = null;
+
+        if (cancelledRef.current) {
+          return;
+        }
+
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
-        if (audioBlob.size < 500) {
-          toast('কোনো শব্দ রেকর্ড হয়নি', { icon: '🔇' });
+        if (audioBlob.size < 400) {
+          toast('কোনো শব্দ রেকর্ড হয়নি, আবার চেষ্টা করুন', { icon: '🔇' });
           setMode('idle');
           return;
         }
 
         setMode('processing');
-        setLiveTranscript('এআই ভয়েস ট্রান্সক্রাইব করছে...');
+        setLiveTranscript('এআই ভয়েস বুঝতেছে...');
 
         try {
-          const reader = new FileReader();
-          reader.readAsDataURL(audioBlob);
-          reader.onloadend = async () => {
-            const base64Audio = (reader.result as string).split(',')[1];
-            const transRes = await fetch(`${import.meta.env.VITE_API_URL}/ai/transcribe-voice`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('token')}`
-              },
-              body: JSON.stringify({ audioBase64: base64Audio, mimeType })
-            });
+          const base64Audio = await blobToBase64(audioBlob);
+          const transRes = await fetch(`${import.meta.env.VITE_API_URL}/ai/transcribe-voice`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${localStorage.getItem('token')}`
+            },
+            body: JSON.stringify({ audioBase64: base64Audio, mimeType })
+          });
 
-            const transData = await transRes.json();
-            if (transData.success && transData.text) {
-              setLiveTranscript(transData.text);
-              await processCommand(transData.text);
-            } else {
-              toast.error('ভয়েস পরিষ্কারভাবে বোঝা যায়নি, অনুগ্রহ করে আবার বলুন');
-              setMode('idle');
-            }
-          };
+          const transData = await transRes.json().catch(() => ({}));
+          if (transRes.ok && transData.success && transData.text) {
+            setLiveTranscript(transData.text);
+            await processCommand(transData.text);
+          } else {
+            toast.error('ভয়েস পরিষ্কারভাবে বোঝা যায়নি, অনুগ্রহ করে আবার বলুন');
+            setMode('idle');
+          }
         } catch (uploadErr) {
           console.error(uploadErr);
           toast.error('ভয়েস প্রসেস করতে ব্যর্থ হয়েছে');
@@ -252,15 +278,18 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
       recorder.start();
       setMode('listening');
       setLiveTranscript('');
-      toast('রেকর্ডিং শুরু হয়েছে... বলা শেষ হলে আবার চাপ দিন', { icon: '🎙️' });
-    } catch (micErr: any) {
-      console.error('MediaRecorder error:', micErr);
-      toast.error('মাইক্রোফোন পারমিশন প্রয়োজন। দয়া করে ব্রাউজারে পারমিশন দিন।');
-      setMode('idle');
+      setMicPermissionError(null);
+      toast('শুনছি... বলা শেষ হলে লাল বাটনে চাপ দিন', { icon: '🎙️' });
+      return true;
+    } catch (recErr) {
+      stream.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+      console.error('MediaRecorder initialization failed:', recErr);
+      return false;
     }
   };
 
-  const handleMicClick = () => {
+  const handleMicClick = async () => {
     // If currently listening, clicking again immediately STOPS and processes!
     if (mode === 'listening') {
       if (isUsingMediaRecorderRef.current && mediaRecorderRef.current) {
@@ -277,14 +306,21 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
 
     latestTranscriptRef.current = '';
     setLiveTranscript('');
+    setMicPermissionError(null);
     isUsingMediaRecorderRef.current = false;
     wasVoiceInputRef.current = true;
+    stopReplyAudio();
 
+    // Primary path: direct getUserMedia + MediaRecorder on user click (works reliably across Chrome, Brave, Edge, Firefox, Safari & mobile)
+    if (typeof MediaRecorder !== 'undefined') {
+      await startMediaRecorderRecording();
+      return;
+    }
+
+    // Fallback: Web Speech API when MediaRecorder is unavailable
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    // If SpeechRecognition is missing or on browsers with poor Web Speech API, use MediaRecorder fallback
     if (!SpeechRecognition) {
-      startMediaRecorderFallback();
+      toast.error('এই ব্রাউজারে ভয়েস রেকর্ডিং সাপোর্ট করছে না। অনুগ্রহ করে লিখে জানান।');
       return;
     }
 
@@ -323,25 +359,22 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
       recognition.onerror = (event: any) => {
         console.warn('SpeechRecognition error:', event.error);
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          toast.error('মাইক্রোফোনের পারমিশন নেই। ব্রাউজার সেটিংসে অনুমতি দিন।');
-          setMode('idle');
+          const msg = 'মাইক্রোফোনের পারমিশন নেই। ব্রাউজার সেটিংস থেকে Microphone → Allow দিয়ে চেষ্টা করুন।';
+          setMicPermissionError(msg);
+          toast.error(msg);
         } else if (event.error === 'no-speech') {
           toast('কোনো কথা শোনা যায়নি', { icon: '🔇' });
-          setMode('idle');
-        } else if (event.error === 'network') {
-          // Network error in Web Speech API -> fallback to MediaRecorder + Gemini
-          console.log('Web Speech API network error, switching to MediaRecorder fallback...');
-          startMediaRecorderFallback();
         } else {
           toast.error('ভয়েস শনাক্তে সমস্যা হয়েছে, আবার চেষ্টা করুন');
-          setMode('idle');
         }
+        setMode('idle');
       };
 
       recognition.start();
     } catch (err) {
-      console.warn('SpeechRecognition start failed, trying fallback:', err);
-      startMediaRecorderFallback();
+      console.warn('SpeechRecognition start failed:', err);
+      toast.error('মাইক্রোফোন চালু করা যায়নি।');
+      setMode('idle');
     }
   };
 
@@ -499,6 +532,13 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
             ? 'দয়া করে অপেক্ষা করুন'
             : 'আপনার ভয়েস থেকে তৈরি অ্যাকশন'}
         </p>
+
+        {micPermissionError && mode === 'idle' && (
+          <div className="w-full max-w-sm mb-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+            <p className="font-bold mb-1">🎙️ মাইক্রোফোন অনুমতি প্রয়োজন</p>
+            <p>{micPermissionError}</p>
+          </div>
+        )}
 
         {/* Audio Wave (Simulated) */}
         {mode === 'listening' && (

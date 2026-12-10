@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { generateWishTemplates } from '../utils/wishGenerator';
 import { useSettings } from '../contexts/SettingsContext';
 import { fetchWithAuth } from '../utils/api';
+import { requestMicrophoneStream, createSafeMediaRecorder, blobToBase64 } from '../utils/voiceRecorder';
 
 const formatName = (name: string) => {
   if (!name) return name;
@@ -59,6 +60,7 @@ export default function Wishes() {
 
   const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const latestTranscriptRef = useRef<string>('');
   
@@ -456,12 +458,20 @@ export default function Wishes() {
     }
   };
 
-  const startMediaRecorderForWish = async () => {
+  const startMediaRecorderForWish = async (): Promise<boolean> => {
+    const micResult = await requestMicrophoneStream();
+    if (!micResult.stream) {
+      setIsRecording(false);
+      toast.error(micResult.errorMessage || t('মাইক্রোফোন পারমিশন প্রয়োজন', 'Microphone permission needed'), { duration: 5000 });
+      return false;
+    }
+
+    const stream = micResult.stream;
+    mediaStreamRef.current = stream;
+    audioChunksRef.current = [];
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioChunksRef.current = [];
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const { recorder, mimeType } = createSafeMediaRecorder(stream);
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (event) => {
@@ -471,9 +481,14 @@ export default function Wishes() {
       };
 
       recorder.onstop = async () => {
-        stream.getTracks().forEach((track) => track.stop());
+        if (mediaStreamRef.current) {
+          mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+          mediaStreamRef.current = null;
+        }
+        mediaRecorderRef.current = null;
+
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
-        if (audioBlob.size < 500) {
+        if (audioBlob.size < 400) {
           setIsRecording(false);
           toast(t('কোনো শব্দ রেকর্ড হয়নি', 'No audio recorded'), { icon: '🔇' });
           return;
@@ -484,24 +499,20 @@ export default function Wishes() {
         setVoiceTranscript(t('এআই অডিও ট্রান্সক্রাইব করছে...', 'AI is transcribing audio...'));
 
         try {
-          const reader = new FileReader();
-          reader.readAsDataURL(audioBlob);
-          reader.onloadend = async () => {
-            const base64Audio = (reader.result as string).split(',')[1];
-            const transRes = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/ai/transcribe-voice`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ audioBase64: base64Audio, mimeType })
-            });
-            const transData = await transRes.json();
-            if (transData.success && transData.text) {
-              setVoiceTranscript(transData.text);
-              await processVoiceWish(transData.text);
-            } else {
-              setIsGenerating(false);
-              toast.error(t('ভয়েস পরিষ্কারভাবে বোঝা যায়নি', 'Could not understand voice'));
-            }
-          };
+          const base64Audio = await blobToBase64(audioBlob);
+          const transRes = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/ai/transcribe-voice`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audioBase64: base64Audio, mimeType })
+          });
+          const transData = await transRes.json().catch(() => ({}));
+          if (transRes.ok && transData.success && transData.text) {
+            setVoiceTranscript(transData.text);
+            await processVoiceWish(transData.text);
+          } else {
+            setIsGenerating(false);
+            toast.error(t('ভয়েস পরিষ্কারভাবে বোঝা যায়নি', 'Could not understand voice'));
+          }
         } catch (err) {
           setIsGenerating(false);
           toast.error(t('ভয়েস প্রসেস করতে ব্যর্থ হয়েছে', 'Failed to process voice'));
@@ -511,18 +522,22 @@ export default function Wishes() {
       recorder.start();
       setIsRecording(true);
       toast(t('রেকর্ডিং শুরু হয়েছে... বলা শেষ হলে আবার চাপ দিন', 'Recording started... tap again when done'), { icon: '🎙️' });
+      return true;
     } catch (micErr) {
+      stream.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
       setIsRecording(false);
-      toast.error(t('মাইক্রোফোন পারমিশন প্রয়োজন', 'Microphone permission needed'));
+      console.error('Wish MediaRecorder init failed:', micErr);
+      return false;
     }
   };
 
-  const handleVoiceRecord = () => {
+  const handleVoiceRecord = async () => {
     if (isRecording) {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      } else if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
+      } else if (recognitionRef.current) {
+        recognitionRef.current.stop();
       }
       return;
     }
@@ -530,10 +545,14 @@ export default function Wishes() {
     setVoiceTranscript('');
     latestTranscriptRef.current = '';
 
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (typeof MediaRecorder !== 'undefined') {
+      await startMediaRecorderForWish();
+      return;
+    }
 
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      startMediaRecorderForWish();
+      toast.error(t('এই ব্রাউজারে ভয়েস সাপোর্ট করছে না', 'Voice is not supported in this browser'));
       return;
     }
 
@@ -572,10 +591,8 @@ export default function Wishes() {
       recognition.onerror = (event: any) => {
         console.warn('SpeechRecognition error in Wishes:', event.error);
         setIsRecording(false);
-        if (event.error === 'not-allowed') {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           toast.error(t('মাইক্রোফোন পারমিশন প্রয়োজন', 'Microphone permission needed'));
-        } else if (event.error === 'network') {
-          startMediaRecorderForWish();
         } else if (event.error !== 'no-speech') {
           toast.error(t('ভয়েস শনাক্তে সমস্যা হয়েছে', 'Speech recognition error'));
         }
@@ -583,8 +600,8 @@ export default function Wishes() {
 
       recognition.start();
     } catch (e) {
-      console.warn('SpeechRecognition start failed, trying fallback:', e);
-      startMediaRecorderForWish();
+      console.warn('SpeechRecognition start failed:', e);
+      toast.error(t('মাইক্রোফোন চালু করা যায়নি', 'Failed to start microphone'));
     }
   };
 
