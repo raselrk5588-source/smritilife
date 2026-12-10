@@ -92,8 +92,14 @@ import {
 import { handleWhatsAppPeriodCommand, looksPeriodRelated } from '../services/periodService';
 import { handleWhatsAppPregnancyCommand, looksPregnancyRelated } from '../services/pregnancyService';
 import { detectFeatureGuide } from '../services/featureGuideService';
-import { convertBufferToWordDocx, looksPdfToWordRequest } from '../services/pdfToWordService';
-import { convertTextToPdfBuffer, convertFileBufferToPdf, extractInlineTextForPdf, isConvertibleFileToPdf, looksTextToPdfRequest } from '../services/textToPdfService';
+import {
+  ExportFormat,
+  GeneratedExportFile,
+  convertAnyTextByFormat,
+  convertFileBufferByFormat,
+  detectDocumentExportIntent,
+  isConvertibleFileToPdf
+} from '../services/textToPdfService';
 import { detectDocumentCategory, saveFileToDisk, uploadBufferToMeta, findMatchingDocument, findMatchingDocumentWithVersion, convertEnglishDigitsToBengali, formatDocumentListMessage, calculateItemDuration, getDocumentBuffer, extractCleanDocumentTitleAndNotes, analyzeDocumentWithAI, isConsumableItem, extractNewDocumentTitle } from '../services/documentService';
 
 export interface ReminderActionState {
@@ -144,7 +150,42 @@ export const userReminderState = new Map<string, ReminderActionState>();
 export const userWishState = new Map<string, WishPendingState>();
 export const userDocPendingState = new Map<string, DocumentPendingState>();
 export const userLastMediaContext = new Map<string, { buffer: Buffer; mimeType: string; filename: string; expiresAt: number }>();
-export const userTextToPdfPendingState = new Map<string, { expiresAt: number }>();
+export const userLastTextContext = new Map<string, { text: string; expiresAt: number }>();
+export const userTextToPdfPendingState = new Map<string, { targets: ExportFormat[]; expiresAt: number }>();
+
+const EXPORT_FORMAT_LABELS: Record<ExportFormat, { label: string; icon: string }> = {
+  pdf: { label: 'PDF', icon: '📄' },
+  word: { label: 'Word (.docx)', icon: '📝' },
+  txt: { label: 'TXT (.txt)', icon: '📃' }
+};
+
+async function deliverExportedFormatsToWhatsApp(
+  fromNumber: string,
+  targets: ExportFormat[],
+  salutation: string,
+  generator: (fmt: ExportFormat) => Promise<GeneratedExportFile>
+): Promise<void> {
+  const uniqueTargets = Array.from(new Set(targets));
+  for (const fmt of uniqueTargets) {
+    const info = EXPORT_FORMAT_LABELS[fmt];
+    try {
+      const generated = await generator(fmt);
+      const sent = await sendMetaWhatsAppFile(
+        fromNumber,
+        generated.buffer,
+        generated.filename,
+        generated.mimeType,
+        `✅ আপনার ${info.label} ফাইল প্রস্তুত${salutation}! ${info.icon}`
+      );
+      if (!sent) {
+        await sendMetaWhatsAppMessage(fromNumber, `⚠️ ${info.label} তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।`);
+      }
+    } catch (err: any) {
+      console.error(`[WhatsAppDoc] Export (${fmt}) error:`, err?.message || err);
+      await sendMetaWhatsAppMessage(fromNumber, `⚠️ দুঃখিত, ${info.label} ফাইলে রূপান্তর করতে সমস্যা হয়েছে।`);
+    }
+  }
+}
 export const userPendingReminderState = new Map<string, PendingReminderState>();
 export const lastRescheduledReminder = new Map<string, { reminderId: string; title: string; updatedAt: number }>();
 export const userExpenseContext = new Map<string, ExpenseContextState>();
@@ -2392,67 +2433,28 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           });
 
           if (mediaDocCaption && mediaDocCaption.trim()) {
-            // Check if caption asks to convert this PDF/Image into Word (.docx)
-            if (looksPdfToWordRequest(mediaDocCaption)) {
-              if (!isConvertibleToWord) {
-                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, শুধুমাত্র PDF বা ডকুমেন্টের ছবি Word (.docx) ফাইলে রূপান্তর করা যায়।');
-                return;
-              }
-              const salutation = user.honorific ? ` ${user.honorific}` : '';
-              await sendMetaWhatsAppMessage(
-                fromNumber,
-                `📄 ঠিক আছে${salutation}! আপনার ফাইলটি Word (.docx) ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
-              );
-              try {
-                const wordRes = await convertBufferToWordDocx(media.buffer, effectiveMime, mediaDocFilename);
-                const sent = await sendMetaWhatsAppFile(
-                  fromNumber,
-                  wordRes.buffer,
-                  wordRes.filename,
-                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                  `✅ আপনার Word (.docx) ফাইল প্রস্তুত${salutation}! 📝`
-                );
-                if (!sent) {
-                  await sendMetaWhatsAppMessage(fromNumber, '⚠️ ফাইলটি তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-                }
-              } catch (convErr: any) {
-                console.error('[WhatsAppDoc] PDF-to-Word conversion error:', convErr);
-                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, ফাইলটি Word-এ রূপান্তর করতে সমস্যা হয়েছে। অনুগ্রহ করে পরিষ্কার PDF বা ছবি পাঠিয়ে আবার চেষ্টা করুন।');
-              }
-              return;
-            }
+            const captionExport = detectDocumentExportIntent(mediaDocCaption);
+            if (captionExport && captionExport.targets.length > 0) {
+              const convertibleTargets = captionExport.targets.filter(fmt => {
+                if (fmt === 'pdf') return !effectiveMime.toLowerCase().includes('pdf') && isConvertibleFileToPdf(effectiveMime, mediaDocFilename);
+                if (fmt === 'word') return isConvertibleToWord || effectiveMime.toLowerCase().startsWith('text/') || /\.(?:txt|md|csv|log)$/i.test(mediaDocFilename);
+                return true; // 'txt' works on PDF, Image, DOCX, or text files
+              });
 
-            // Check if caption asks to convert this TXT/Image/DOCX file into PDF (.pdf)
-            if (looksTextToPdfRequest(mediaDocCaption)) {
-              if (effectiveMime.toLowerCase().includes('pdf')) {
-                await sendMetaWhatsAppMessage(fromNumber, '📄 এই ফাইলটি ইতিমধ্যেই PDF ফরম্যাটে রয়েছে! এটিকে Word-এ রূপান্তর করতে লিখুন: *"word করে দাও"*');
+              if (convertibleTargets.length === 0) {
+                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, এই ফাইলটি আপনার চাওয়া ফরম্যাটে রূপান্তর করা যাচ্ছে না।');
                 return;
               }
-              if (!isConvertibleFileToPdf(effectiveMime, mediaDocFilename)) {
-                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, এই ফাইল ফরম্যাটটি PDF-এ রূপান্তর করা যাচ্ছে না। TXT, ছবি বা Word (.docx) ফাইল পাঠান।');
-                return;
-              }
+
               const salutation = user.honorific ? ` ${user.honorific}` : '';
+              const labelsText = convertibleTargets.map(t => EXPORT_FORMAT_LABELS[t].label).join(', ');
               await sendMetaWhatsAppMessage(
                 fromNumber,
-                `📄 ঠিক আছে${salutation}! আপনার "${mediaDocFilename}" ফাইলটি সুন্দর PDF-এ রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+                `📄 ঠিক আছে${salutation}! আপনার "${mediaDocFilename}" ফাইলটি *${labelsText}* ফরম্যাটে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
               );
-              try {
-                const pdfRes = await convertFileBufferToPdf(media.buffer, effectiveMime, mediaDocFilename);
-                const sent = await sendMetaWhatsAppFile(
-                  fromNumber,
-                  pdfRes.buffer,
-                  pdfRes.filename,
-                  'application/pdf',
-                  `✅ আপনার PDF ফাইল প্রস্তুত${salutation}! 📄`
-                );
-                if (!sent) {
-                  await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-                }
-              } catch (convErr: any) {
-                console.error('[WhatsAppDoc] Uploaded file to PDF conversion error:', convErr);
-                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, ফাইলটি PDF-এ রূপান্তর করতে সমস্যা হয়েছে।');
-              }
+              await deliverExportedFormatsToWhatsApp(fromNumber, convertibleTargets, salutation, fmt =>
+                convertFileBufferByFormat(fmt, media.buffer, effectiveMime, mediaDocFilename)
+              );
               return;
             }
 
@@ -2549,41 +2551,42 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         const cleanText = (userMessage || '').trim();
 
-        // If user is in pending Text-to-PDF state waiting for body text:
+        // Remember substantial pasted texts briefly so two-step ("paste text" -> "txt, pdf, word করে দাও") works
+        if (cleanText.length >= 40 && !cleanText.startsWith('/') && !detectDocumentExportIntent(cleanText)) {
+          userLastTextContext.set(fromNumber, {
+            text: cleanText,
+            expiresAt: Date.now() + 15 * 60 * 1000
+          });
+        }
+
+        // If user is in pending Text-to-File (PDF / Word / TXT) state waiting for body text:
         if (userTextToPdfPendingState.has(fromNumber)) {
-          const pendingPdf = userTextToPdfPendingState.get(fromNumber)!;
-          if (Date.now() > pendingPdf.expiresAt) {
+          const pendingExport = userTextToPdfPendingState.get(fromNumber)!;
+          if (Date.now() > pendingExport.expiresAt) {
             userTextToPdfPendingState.delete(fromNumber);
           } else if (cleanText && !cleanText.startsWith('/')) {
             userTextToPdfPendingState.delete(fromNumber);
 
             if (/^(?:বাতিল|ক্যান্সেল|cancel|না|থাক|no)$/i.test(cleanText)) {
-              await sendMetaWhatsAppMessage(fromNumber, 'Text থেকে PDF তৈরির প্রক্রিয়া বাতিল করা হয়েছে।');
+              await sendMetaWhatsAppMessage(fromNumber, 'ফাইল তৈরির প্রক্রিয়া বাতিল করা হয়েছে।');
               return;
             }
 
             const salutation = user.honorific ? ` ${user.honorific}` : '';
+            const inlineOverride = detectDocumentExportIntent(cleanText);
+            const activeTargets = (inlineOverride?.targets && inlineOverride.targets.length > 0)
+              ? inlineOverride.targets
+              : pendingExport.targets;
+            const labelsText = activeTargets.map(t => EXPORT_FORMAT_LABELS[t].label).join(', ');
+
             await sendMetaWhatsAppMessage(
               fromNumber,
-              `📄 ঠিক আছে${salutation}! আপনার লেখাটি সুন্দর PDF ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+              `📄 ঠিক আছে${salutation}! আপনার লেখাটি *${labelsText}* ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
             );
 
-            try {
-              const pdfRes = await convertTextToPdfBuffer({ rawInput: cleanText });
-              const sent = await sendMetaWhatsAppFile(
-                fromNumber,
-                pdfRes.buffer,
-                pdfRes.filename,
-                'application/pdf',
-                `✅ আপনার Text → PDF ফাইল প্রস্তুত${salutation}! 📄`
-              );
-              if (!sent) {
-                await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি।');
-              }
-            } catch (pdfErr: any) {
-              console.error('[WhatsAppDoc] Pending Text-to-PDF error:', pdfErr);
-              await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, লেখাটি PDF-এ রূপান্তর করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-            }
+            await deliverExportedFormatsToWhatsApp(fromNumber, activeTargets, salutation, fmt =>
+              convertAnyTextByFormat(fmt, { rawInput: cleanText })
+            );
             return;
           }
         }
@@ -2594,61 +2597,18 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           if (Date.now() > pending.expiresAt) {
             userDocPendingState.delete(fromNumber);
           } else if (cleanText && !cleanText.startsWith('/')) {
-            // Check if user wants to convert this pending PDF/Image to Word (.docx) instead of saving
-            if (looksPdfToWordRequest(cleanText)) {
+            const pendingDocExport = detectDocumentExportIntent(cleanText);
+            if (pendingDocExport && pendingDocExport.targets.length > 0) {
               userDocPendingState.delete(fromNumber);
               const salutation = user.honorific ? ` ${user.honorific}` : '';
+              const labelsText = pendingDocExport.targets.map(t => EXPORT_FORMAT_LABELS[t].label).join(', ');
               await sendMetaWhatsAppMessage(
                 fromNumber,
-                `📄 ঠিক আছে${salutation}! আপনার ফাইলটি Word (.docx) ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+                `📄 ঠিক আছে${salutation}! আপনার "${pending.filename}" ফাইলটি *${labelsText}* ফরম্যাটে রূপান্তর করা হচ্ছে... ⏳`
               );
-              try {
-                const wordRes = await convertBufferToWordDocx(pending.buffer, pending.mimeType, pending.filename);
-                const sent = await sendMetaWhatsAppFile(
-                  fromNumber,
-                  wordRes.buffer,
-                  wordRes.filename,
-                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                  `✅ আপনার Word (.docx) ফাইল প্রস্তুত${salutation}! 📝`
-                );
-                if (!sent) {
-                  await sendMetaWhatsAppMessage(fromNumber, '⚠️ ফাইলটি তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি।');
-                }
-              } catch (convErr: any) {
-                console.error('[WhatsAppDoc] Pending PDF-to-Word error:', convErr);
-                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, ফাইলটি Word-এ রূপান্তর করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-              }
-              return;
-            }
-
-            // Check if user wants to convert this pending TXT/Image/DOCX file to PDF
-            if (looksTextToPdfRequest(cleanText)) {
-              userDocPendingState.delete(fromNumber);
-              const salutation = user.honorific ? ` ${user.honorific}` : '';
-              if (pending.mimeType.toLowerCase().includes('pdf')) {
-                await sendMetaWhatsAppMessage(fromNumber, '📄 এটি ইতিমধ্যেই PDF ফাইল! Word বানাতে লিখুন: *"word করে দাও"*');
-                return;
-              }
-              await sendMetaWhatsAppMessage(
-                fromNumber,
-                `📄 ঠিক আছে${salutation}! আপনার "${pending.filename}" ফাইলটি সুন্দর PDF-এ রূপান্তর করা হচ্ছে... ⏳`
+              await deliverExportedFormatsToWhatsApp(fromNumber, pendingDocExport.targets, salutation, fmt =>
+                convertFileBufferByFormat(fmt, pending.buffer, pending.mimeType, pending.filename)
               );
-              try {
-                const pdfRes = await convertFileBufferToPdf(pending.buffer, pending.mimeType, pending.filename);
-                const sent = await sendMetaWhatsAppFile(
-                  fromNumber,
-                  pdfRes.buffer,
-                  pdfRes.filename,
-                  'application/pdf',
-                  `✅ আপনার PDF ফাইল প্রস্তুত${salutation}! 📄`
-                );
-                if (!sent) {
-                  await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি।');
-                }
-              } catch (convErr: any) {
-                console.error('[WhatsAppDoc] Pending file to PDF error:', convErr);
-                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, ফাইলটি PDF-এ রূপান্তর করা যায়নি।');
-              }
               return;
             }
 
@@ -2839,8 +2799,157 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
-        // --- STEP 0D: Handle Document Retrieval, Deletion & Modification ---
+        // --- STEP 0D: Handle Document Export (PDF / Word / TXT), Retrieval, Deletion & Modification ---
         const userDocsCount = await UserDocument.countDocuments({ userId: user._id });
+
+        // STEP 0D-0: Universal Text / Note / File -> PDF, Word (.docx), TXT Export (runs BEFORE delete/rename so long pasted text never misfires)
+        const docExportIntent = detectDocumentExportIntent(cleanText);
+        if (docExportIntent && (!detectFeatureGuide(cleanText) || cleanText.length > 120)) {
+          const salutation = user.honorific ? ` ${user.honorific}` : '';
+          const targets = docExportIntent.targets;
+          const labelsText = targets.map(t => EXPORT_FORMAT_LABELS[t].label).join(', ');
+          const bodyTrimmed = docExportIntent.bodyText.trim();
+
+          // 1. Direct pasted / inline text OR AI compose prompt ("txt, pdf, word এ দাও: ...", "<pasted text>\nword করে দাও")
+          const looksLikeFileOrNoteReference =
+            !docExportIntent.isComposeRequest &&
+            bodyTrimmed.length < 90 &&
+            /(?:নোট|note|ফাইল|ডকুমেন্ট|প্রেসক্রিপশন|রিপোর্ট|file|doc|document|শেষ|লাস্ট|সর্বশেষ|last|latest|recent|এটা|এইটা|ayta|eta|ei\s*ta|উপরের)/i.test(bodyTrimmed);
+
+          if ((bodyTrimmed.length >= 15 && !looksLikeFileOrNoteReference) || docExportIntent.isComposeRequest) {
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `📄 ঠিক আছে${salutation}! আপনার লেখাটি *${labelsText}* ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+            );
+            await deliverExportedFormatsToWhatsApp(fromNumber, targets, salutation, fmt =>
+              convertAnyTextByFormat(fmt, {
+                rawInput: bodyTrimmed,
+                explicitTitle: docExportIntent.title,
+                alreadyCleanBody: !docExportIntent.isComposeRequest
+              })
+            );
+            return;
+          }
+
+          // 2. Check if user wants to convert an existing saved Note ("আমার নোটটা pdf, word, txt করো")
+          if (/(?:নোট|note)\b/i.test(cleanText) && cleanText.length < 150) {
+            const noteSearch = cleanText
+              .replace(/(?:\bms\s*word\b|\bword\b|\bdocx?\b|\bpdf\b|\btxt\b|\btext\b|পিডিএফ|ওয়ার্ড|ওয়ার্ড|নোটটা|নোটটি|নোট|note|কনভার্ট|রূপান্তর|বানাও|বানিয়ে|করে|দাও|দে|দিন|দেন|করো|convert|to|kore|daw|dao|bana[ow]|আমার|amr|amar|টা|টি)/gi, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+
+            let matchedNote = null;
+            if (noteSearch && noteSearch.length >= 2) {
+              matchedNote = await Note.findOne({
+                userId: user._id,
+                title: { $regex: new RegExp(noteSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }
+              });
+            }
+            if (!matchedNote) {
+              matchedNote = await Note.findOne({ userId: user._id }).sort({ updatedAt: -1 });
+            }
+
+            if (matchedNote) {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `📄 ঠিক আছে${salutation}! আপনার *"${matchedNote.title}"* নোটটি *${labelsText}* ফাইলে রূপান্তর করা হচ্ছে... ⏳`
+              );
+              await deliverExportedFormatsToWhatsApp(fromNumber, targets, salutation, fmt =>
+                convertAnyTextByFormat(fmt, {
+                  rawInput: matchedNote!.content,
+                  explicitTitle: matchedNote!.title,
+                  alreadyCleanBody: true
+                })
+              );
+              return;
+            }
+          }
+
+          // 3. Check recently pasted long text (2-message flow: user sent long text first, then said "txt, pdf, word দাও")
+          const recentPastedText = userLastTextContext.get(fromNumber);
+          const prefersRecentFile = /(?:ফাইল|ডকুমেন্ট|ছবি|প্রেসক্রিপশন|রিপোর্ট|file|doc|document|pdf|image|pic|photo)/i.test(bodyTrimmed);
+          if (recentPastedText && recentPastedText.expiresAt > Date.now() && !prefersRecentFile) {
+            userLastTextContext.delete(fromNumber);
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `📄 ঠিক আছে${salutation}! আপনার আগের পাঠানো লেখাটি *${labelsText}* ফাইলে রূপান্তর করা হচ্ছে... ⏳`
+            );
+            await deliverExportedFormatsToWhatsApp(fromNumber, targets, salutation, fmt =>
+              convertAnyTextByFormat(fmt, {
+                rawInput: recentPastedText.text,
+                alreadyCleanBody: true
+              })
+            );
+            return;
+          }
+
+          // 4. Check recent uploaded media OR matching saved vault Document (PDF / Image / DOCX / TXT)
+          const cleanedSearch = cleanText
+            .replace(/(?:\bms\s*word\b|\bword\b|\bdocx?\b|\bpdf\b|\btxt\b|\btext\b|পিডিএফ|ওয়ার্ড|ওয়ার্ড|কনভার্ট|রূপান্তর|বানাও|বানিয়ে|করে|দাও|দে|দিন|দেন|করো|convert|to|into|make|kore|daw|dao|bana[ow]|ফাইলটা|ফাইল|ডকুমেন্ট|আমার|amr|amar|এটা|এইটা|ayta|eta|টা|টি|a|e)/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+          const refersToLatestOrCurrent =
+            /^(?:|শেষ|লাস্ট|সর্বশেষ|last|latest|current|recent)$/i.test(cleanedSearch) ||
+            /(?:এটা|এইটা|ayta|eta|ei\s*ta|শেষ|লাস্ট|last)/i.test(cleanText);
+
+          let targetBuffer: Buffer | null = null;
+          let targetMime = 'application/pdf';
+          let targetFilename = 'document.pdf';
+          let targetCustomTitle: string | undefined;
+
+          const cachedMedia = userLastMediaContext.get(fromNumber);
+          if (cachedMedia && cachedMedia.expiresAt > Date.now() && (refersToLatestOrCurrent || !cleanedSearch)) {
+            targetBuffer = cachedMedia.buffer;
+            targetMime = cachedMedia.mimeType;
+            targetFilename = cachedMedia.filename;
+          } else if (cleanedSearch && cleanedSearch.length >= 2 && userDocsCount > 0) {
+            const matched = await findMatchingDocumentWithVersion(user._id.toString(), cleanedSearch);
+            if (matched?.doc) {
+              targetBuffer = await getDocumentBuffer(matched.doc);
+              targetMime = matched.doc.mimeType || 'application/pdf';
+              targetFilename = matched.doc.fileName || `${matched.doc.title}.pdf`;
+              targetCustomTitle = matched.doc.title;
+            }
+          }
+
+          if (!targetBuffer && cachedMedia && cachedMedia.expiresAt > Date.now()) {
+            targetBuffer = cachedMedia.buffer;
+            targetMime = cachedMedia.mimeType;
+            targetFilename = cachedMedia.filename;
+          }
+          if (!targetBuffer && userDocsCount > 0 && prefersRecentFile) {
+            const latestDoc = await UserDocument.findOne({ userId: user._id }).sort({ createdAt: -1 });
+            if (latestDoc) {
+              targetBuffer = await getDocumentBuffer(latestDoc);
+              targetMime = latestDoc.mimeType || 'application/pdf';
+              targetFilename = latestDoc.fileName || `${latestDoc.title}.pdf`;
+              targetCustomTitle = latestDoc.title;
+            }
+          }
+
+          if (targetBuffer) {
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `📄 ঠিক আছে${salutation}! আপনার ফাইলটি *${labelsText}* ফরম্যাটে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
+            );
+            await deliverExportedFormatsToWhatsApp(fromNumber, targets, salutation, fmt =>
+              convertFileBufferByFormat(fmt, targetBuffer!, targetMime, targetFilename, targetCustomTitle)
+            );
+            return;
+          }
+
+          // 5. No pasted text or recent file yet -> prompt user and wait in pending state!
+          userTextToPdfPendingState.set(fromNumber, {
+            targets,
+            expiresAt: Date.now() + 10 * 60 * 1000
+          });
+          await sendMetaWhatsAppMessage(
+            fromNumber,
+            `📄 অবশ্যই${salutation}! যে লেখাটি দিয়ে *${labelsText}* ফাইল বানাতে চান, সেটি এখন লিখে বা কপি-পেস্ট করে পাঠান।\n\n💡 *টিপস:*\n• প্রথম লাইনে *"শিরোনাম: ..."* লিখলে সেটি ফাইলের নাম হবে।\n• অথবা ফাইল (PDF/ছবি/Word) পাঠিয়ে বলুন কোন ফরম্যাটে লাগবে!`
+          );
+          return;
+        }
 
         const isDeleteIntent = /(?:delete|remove|del|ডিলিট|মুছে|মুছ|বাতিল|cancel|ক্যান্সেল|ফেলে|বাদ)\b/i.test(cleanText);
 
@@ -2965,219 +3074,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           }
         }
 
-        // STEP 0D-2.5: PDF / Image -> Word (.docx) Conversion via text request ("word করে দাও", "amar last file ta word koro")
-        if (!detectFeatureGuide(cleanText) && looksPdfToWordRequest(cleanText)) {
-          const salutation = user.honorific ? ` ${user.honorific}` : '';
-          let targetBuffer: Buffer | null = null;
-          let targetMime = 'application/pdf';
-          let targetFilename = 'document.pdf';
-          let targetCustomTitle: string | undefined;
-
-          // Check if user specified a particular saved vault filename
-          const cleanedSearch = cleanText
-            .replace(/(?:\bms\s*word\b|\bword\b|\bdocx?\b|ওয়ার্ড|ওয়ার্ড|কনভার্ট|রূপান্তর|বানাও|বানিয়ে|করে|দাও|দে|দিন|দেন|করো|convert|to|into|make|kore|daw|dao|bana[ow]|ফাইলটা|ফাইল|ডকুমেন্ট|পিডিএফ|\bpdf\b|আমার|amr|amar|এটা|এইটা|ayta|eta|টা|টি|a|e)/gi, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-
-          const refersToLatestOrCurrent = /^(?:|শেষ|লাস্ট|সর্বশেষ|last|latest|current|recent)$/i.test(cleanedSearch) ||
-            /(?:এটা|এইটা|ayta|eta|ei\s*ta|শেষ|লাস্ট|last)/i.test(cleanText);
-
-          const cachedMedia = userLastMediaContext.get(fromNumber);
-          if (cachedMedia && cachedMedia.expiresAt > Date.now() && (refersToLatestOrCurrent || !cleanedSearch)) {
-            targetBuffer = cachedMedia.buffer;
-            targetMime = cachedMedia.mimeType;
-            targetFilename = cachedMedia.filename;
-          } else if (cleanedSearch && cleanedSearch.length >= 2) {
-            const matched = await findMatchingDocumentWithVersion(user._id.toString(), cleanedSearch);
-            if (matched?.doc) {
-              targetBuffer = await getDocumentBuffer(matched.doc);
-              targetMime = matched.doc.mimeType || 'application/pdf';
-              targetFilename = matched.doc.fileName || `${matched.doc.title}.pdf`;
-              targetCustomTitle = matched.doc.title;
-            }
-          }
-
-          // Fallback to cached media or most recent PDF/image in user's vault
-          if (!targetBuffer && cachedMedia && cachedMedia.expiresAt > Date.now()) {
-            targetBuffer = cachedMedia.buffer;
-            targetMime = cachedMedia.mimeType;
-            targetFilename = cachedMedia.filename;
-          }
-          if (!targetBuffer && userDocsCount > 0) {
-            const latestDoc = await UserDocument.findOne({
-              userId: user._id,
-              mimeType: { $regex: /pdf|image\//i }
-            }).sort({ createdAt: -1 });
-            if (latestDoc) {
-              targetBuffer = await getDocumentBuffer(latestDoc);
-              targetMime = latestDoc.mimeType || 'application/pdf';
-              targetFilename = latestDoc.fileName || `${latestDoc.title}.pdf`;
-              targetCustomTitle = latestDoc.title;
-            }
-          }
-
-          if (!targetBuffer) {
-            await sendMetaWhatsAppMessage(
-              fromNumber,
-              `📄${salutation} Word (.docx) ফাইলে রূপান্তর করতে আপনার **PDF বা ডকুমেন্টের ছবি** এখানে পাঠিয়ে ক্যাপশনে লিখুন:\n👉 *"word করে দাও"*`
-            );
-            return;
-          }
-
-          await sendMetaWhatsAppMessage(
-            fromNumber,
-            `📄 ঠিক আছে${salutation}! আপনার ফাইলটি Word (.docx) ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
-          );
-
-          try {
-            const wordRes = await convertBufferToWordDocx(targetBuffer, targetMime, targetFilename, targetCustomTitle);
-            const sent = await sendMetaWhatsAppFile(
-              fromNumber,
-              wordRes.buffer,
-              wordRes.filename,
-              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-              `✅ আপনার Word (.docx) ফাইল প্রস্তুত${salutation}! 📝`
-            );
-            if (!sent) {
-              await sendMetaWhatsAppMessage(fromNumber, '⚠️ ফাইলটি তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-            }
-          } catch (convErr: any) {
-            console.error('[WhatsAppDoc] Saved PDF-to-Word conversion error:', convErr);
-            await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, ফাইলটি Word-এ রূপান্তর করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
-          }
-          return;
-        }
-
-        // STEP 0D-2.6: Text -> PDF Conversion ("text to pdf: ...", "pdf বানাও", "আমার নোটটা pdf করে দাও")
-        if (!detectFeatureGuide(cleanText) && looksTextToPdfRequest(cleanText)) {
-          const salutation = user.honorific ? ` ${user.honorific}` : '';
-
-          // Check if user wants to convert a recently uploaded or saved TXT / Image / DOCX file into PDF
-          const extractedPre = extractInlineTextForPdf(cleanText);
-          const cleanedDocSearch = cleanText
-            .replace(/(?:\bpdf\b|পিডিএফ|কনভার্ট|রূপান্তর|বানাও|বানিয়ে|করে|দাও|দে|দিন|দেন|করো|convert|to|into|make|kore|daw|dao|bana[ow]|ফাইলটা|ফাইল|ডকুমেন্ট|আমার|amr|amar|এটা|এইটা|ayta|eta|টা|টি|a|e)/gi, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          const refersToLastFile = /(?:এটা|এইটা|ayta|eta|ei\s*ta|শেষ|লাস্ট|last|latest|ফাইল)/i.test(cleanText);
-          const cachedFile = userLastMediaContext.get(fromNumber);
-
-          if (
-            cachedFile &&
-            cachedFile.expiresAt > Date.now() &&
-            !cachedFile.mimeType.toLowerCase().includes('pdf') &&
-            isConvertibleFileToPdf(cachedFile.mimeType, cachedFile.filename) &&
-            (refersToLastFile || (!extractedPre.isComposeRequest && extractedPre.bodyText.length < 15))
-          ) {
-            await sendMetaWhatsAppMessage(fromNumber, `📄 ঠিক আছে${salutation}! আপনার "${cachedFile.filename}" ফাইলটি PDF-এ রূপান্তর করা হচ্ছে... ⏳`);
-            try {
-              const pdfRes = await convertFileBufferToPdf(cachedFile.buffer, cachedFile.mimeType, cachedFile.filename);
-              await sendMetaWhatsAppFile(fromNumber, pdfRes.buffer, pdfRes.filename, 'application/pdf', `✅ আপনার PDF ফাইল প্রস্তুত${salutation}! 📄`);
-            } catch (err) {
-              console.error('[WhatsAppDoc] Cached file to PDF error:', err);
-              await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, ফাইলটি PDF-এ রূপান্তর করা যায়নি।');
-            }
-            return;
-          }
-
-          if (userDocsCount > 0 && cleanedDocSearch.length >= 2 && !extractedPre.isComposeRequest && !/(?:নোট|note)\b/i.test(cleanText)) {
-            const matchedVaultDoc = await findMatchingDocumentWithVersion(user._id.toString(), cleanedDocSearch);
-            if (matchedVaultDoc?.doc && !matchedVaultDoc.doc.mimeType?.includes('pdf') && isConvertibleFileToPdf(matchedVaultDoc.doc.mimeType, matchedVaultDoc.doc.fileName)) {
-              const vBuf = await getDocumentBuffer(matchedVaultDoc.doc);
-              if (vBuf) {
-                await sendMetaWhatsAppMessage(fromNumber, `📄 ঠিক আছে${salutation}! আপনার *"${matchedVaultDoc.doc.title}"* ফাইলটি PDF-এ রূপান্তর করা হচ্ছে... ⏳`);
-                try {
-                  const pdfRes = await convertFileBufferToPdf(vBuf, matchedVaultDoc.doc.mimeType, matchedVaultDoc.doc.fileName, matchedVaultDoc.doc.title);
-                  await sendMetaWhatsAppFile(fromNumber, pdfRes.buffer, pdfRes.filename, 'application/pdf', `✅ আপনার PDF ফাইল প্রস্তুত${salutation}! 📄`);
-                } catch (err) {
-                  console.error('[WhatsAppDoc] Vault file to PDF error:', err);
-                  await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, ফাইলটি PDF-এ রূপান্তর করা যায়নি।');
-                }
-                return;
-              }
-            }
-          }
-
-          // Check if user wants to convert an existing saved Note ("নোটটা pdf করো")
-          if (/(?:নোট|note)\b/i.test(cleanText) && cleanText.length < 120) {
-            const noteSearch = cleanText
-              .replace(/(?:\bpdf\b|পিডিএফ|নোটটা|নোটটি|নোট|note|কনভার্ট|রূপান্তর|বানাও|করে|দাও|করো|convert|to|kore|daw|dao|bana[ow]|আমার|amr|amar|টা|টি)/gi, ' ')
-              .replace(/\s+/g, ' ')
-              .trim();
-
-            let matchedNote = null;
-            if (noteSearch && noteSearch.length >= 2) {
-              matchedNote = await Note.findOne({
-                userId: user._id,
-                title: { $regex: new RegExp(noteSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }
-              });
-            }
-            if (!matchedNote) {
-              matchedNote = await Note.findOne({ userId: user._id }).sort({ updatedAt: -1 });
-            }
-
-            if (matchedNote) {
-              await sendMetaWhatsAppMessage(fromNumber, `📄 ঠিক আছে${salutation}! আপনার *"${matchedNote.title}"* নোটটি PDF ফাইলে রূপান্তর করা হচ্ছে... ⏳`);
-              try {
-                const pdfRes = await convertTextToPdfBuffer({
-                  rawInput: matchedNote.content,
-                  explicitTitle: matchedNote.title,
-                  alreadyCleanBody: true
-                });
-                const sent = await sendMetaWhatsAppFile(
-                  fromNumber,
-                  pdfRes.buffer,
-                  pdfRes.filename,
-                  'application/pdf',
-                  `✅ আপনার "${matchedNote.title}" নোটের PDF প্রস্তুত${salutation}! 📄`
-                );
-                if (!sent) {
-                  await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি।');
-                }
-              } catch (err) {
-                console.error('[WhatsAppDoc] Note-to-PDF error:', err);
-                await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, নোটটি PDF-এ রূপান্তর করা যায়নি।');
-              }
-              return;
-            }
-          }
-
-          const extracted = extractInlineTextForPdf(cleanText);
-          if (!extracted.isComposeRequest && extracted.bodyText.length < 8) {
-            userTextToPdfPendingState.set(fromNumber, { expiresAt: Date.now() + 10 * 60 * 1000 });
-            await sendMetaWhatsAppMessage(
-              fromNumber,
-              `📄 অবশ্যই${salutation}! যে লেখাটি দিয়ে **PDF** বানাতে চান, সেটি এখন লিখে পাঠান।\n\n💡 *টিপস:* প্রথম লাইনে **"শিরোনাম: ..."** লিখলে সেটি PDF-এর নাম হবে।\nঅথবা শুধু লিখুন: *"চাকরির ছুটির আবেদন লিখে দাও"*`
-            );
-            return;
-          }
-
-          await sendMetaWhatsAppMessage(
-            fromNumber,
-            `📄 ঠিক আছে${salutation}! আপনার লেখাটি সুন্দর PDF ফাইলে রূপান্তর করা হচ্ছে... অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করুন। ⏳`
-          );
-
-          try {
-            const pdfRes = await convertTextToPdfBuffer({
-              rawInput: extracted.bodyText,
-              explicitTitle: extracted.title,
-              alreadyCleanBody: !extracted.isComposeRequest
-            });
-            const sent = await sendMetaWhatsAppFile(
-              fromNumber,
-              pdfRes.buffer,
-              pdfRes.filename,
-              'application/pdf',
-              `✅ আপনার PDF ফাইল প্রস্তুত${salutation}! 📄`
-            );
-            if (!sent) {
-              await sendMetaWhatsAppMessage(fromNumber, '⚠️ PDF তৈরি হয়েছে, কিন্তু হোয়াটসঅ্যাপে পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-            }
-          } catch (pdfErr: any) {
-            console.error('[WhatsAppDoc] Inline Text-to-PDF error:', pdfErr);
-            await sendMetaWhatsAppMessage(fromNumber, '⚠️ দুঃখিত, লেখাটি PDF-এ রূপান্তর করতে সমস্যা হয়েছে।');
-          }
-          return;
-        }
+        // (Document conversion & export already handled cleanly in STEP 0D-0 above)
 
         // STEP 0D-3: Document List Query
         const isDocListQuery = /^(?:\/docs|\/files|ফাইলগুলো|ডকুমেন্টগুলো|সব\s*ফাইল|লিস্ট\s*ফাইল)\b/i.test(cleanText) ||
@@ -3214,7 +3111,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         const isNonDocTopic =
           looksPeriodRelated(cleanText) ||
           looksPregnancyRelated(cleanText) ||
-          looksTextToPdfRequest(cleanText) ||
+          !!detectDocumentExportIntent(cleanText) ||
           !!detectFeatureGuide(cleanText) ||
           /(?:টাকা|taka|tk|পাবো|পাব|pabo|দেবো|দিবো|debo|dibo|পাওনা|paona|pauna|pawna|দেনা|dena|ধার|dhar|বাকি|baki|উধার|udhar|খরচ|khoroch|হিসাব|\\bhisab\\b|মোট|mot|total|ওষুধ|ঔষধ|osud|osudh|medicine|রিমাইন্ডার|reminder|অ্যালার্ম|alarm|নামাজ|namaj|সেহরি|sehri|ইফতার|iftar|পিরিয়ড|পিরিয়ড|মাসিক|period|priod|peroid|oeriod|peiod|pariod|pirod|piriod|masik|mashik|menstrual|প্রেগন্যান্সি|প্রেগনেন্সি|গর্ভবতী|গর্ভাবস্থা|মাতৃত্ব|ডেলিভারি|প্রসব|কিক|pregnan|pragann|pragnan|baby\s*kick|due\s*date|trimester|mone\s*(?:korai|koriye|koraia|rekho|rakho|rakhba)|মনে\s*(?:করাই|করিয়ে|রেখো|রাখবেন)|call\s*(?:deya|dite|kora|korba|dio|diow|korte)|কল\s*(?:দেওয়া|দিতে|করতে|দিও)|phone\s*(?:deya|dite)|ফোন\s*(?:দেওয়া|দিতে)|(?:সকাল|দুপুর|বিকাল|রাত|ভোর|sokal|dupur|bikal|rat|vhor)\s*\d{1,2}|somoi|somoy|সময়|সময়ে)/i.test(cleanText);
 
@@ -4325,7 +4222,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         // If user has not chosen an honorific yet, check if they sent a direct command or just a greeting
         if (!user.honorific && !buttonId) {
-          const isExplicitCommand = looksPeriodRelated(cleanText) || looksPregnancyRelated(cleanText) || looksTextToPdfRequest(cleanText) || !!detectFeatureGuide(cleanText) || /ঘুম|ghum|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|উঠি|uthi|utha|uthe|uthai|তুলে|tule|তুলে দাও|তুলে দিও|ডেকে|deke|ডাকা|dake|ডাকবা|dakba|ডেকে দিও|ডেকে দাও|mnt|min|minute|মিনিট|ঘণ্টা|ghonta|ghanta|মনে|mone|রিমাইন্ডার|reminder|নোট|note|লিস্ট|list|বাজার|মিটিং|meeting|ওষুধ|medicine|উইশ|wish|কার্ড|card|রমজান|romjan|ramadan|সেহরি|সাহরি|sehri|sahari|ইফতার|iftar|পিরিয়ড|period|priod|মাসিক|প্রেগন্যান্সি|pregnancy|গর্ভবতী|কিক|kick|খরচ|khoroch|ধার|dhar/i.test(cleanText);
+          const isExplicitCommand = looksPeriodRelated(cleanText) || looksPregnancyRelated(cleanText) || !!detectDocumentExportIntent(cleanText) || !!detectFeatureGuide(cleanText) || /ঘুম|ghum|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|উঠি|uthi|utha|uthe|uthai|তুলে|tule|তুলে দাও|তুলে দিও|ডেকে|deke|ডাকা|dake|ডাকবা|dakba|ডেকে দিও|ডেকে দাও|mnt|min|minute|মিনিট|ঘণ্টা|ghonta|ghanta|মনে|mone|রিমাইন্ডার|reminder|নোট|note|লিস্ট|list|বাজার|মিটিং|meeting|ওষুধ|medicine|উইশ|wish|কার্ড|card|রমজান|romjan|ramadan|সেহরি|সাহরি|sehri|sahari|ইফতার|iftar|পিরিয়ড|period|priod|মাসিক|প্রেগন্যান্সি|pregnancy|গর্ভবতী|কিক|kick|খরচ|khoroch|ধার|dhar/i.test(cleanText);
 
           if (!isExplicitCommand) {
             const onboardingPrompt = `আসসালামু আলাইকুম! স্মৃতি লাইফে (Smriti Life) আপনাকে স্বাগতম। 🌸\n\nআমি আপনার সার্বক্ষণিক এআই পার্সোনাল অ্যাসিস্ট্যান্ট। আমি আপনাকে কীভাবে সম্বোধন করব? অনুগ্রহ করে নিচের যেকোনো একটি সিলেক্ট করুন বা লিখে জানান:`;

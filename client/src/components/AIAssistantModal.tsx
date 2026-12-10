@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { X, Mic, MessageSquare, Calendar, Clock, BellRing, Edit, Loader2, Trash2, Send, MicOff, Volume2, VolumeX } from 'lucide-react';
+import { X, Mic, MessageSquare, Calendar, Clock, BellRing, Edit, Loader2, Trash2, Send, MicOff, Volume2, VolumeX, Download, FileText } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { requestMicrophoneStream, createSafeMediaRecorder, blobToBase64 } from '../utils/voiceRecorder';
 
@@ -125,6 +125,54 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
       }
     } catch (e) {
       // Ignore cleanup error
+    }
+  };
+
+  const [isExportingFile, setIsExportingFile] = useState(false);
+
+  const handleDownloadDocumentExport = async (formats: Array<'pdf' | 'word' | 'txt'>) => {
+    const contentText = (parsedText || parsedData?.content || '').trim();
+    if (!contentText) {
+      toast.error('ডাউনলোড করার মতো কোনো লেখা পাওয়া যায়নি');
+      return;
+    }
+
+    try {
+      setIsExportingFile(true);
+      toast.loading('ফাইল প্রস্তুত হচ্ছে...', { id: 'aiDocExport' });
+      for (const fmt of formats) {
+        const res = await fetch(`${import.meta.env.VITE_API_URL}/documents/text-export`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${localStorage.getItem('token')}`
+          },
+          body: JSON.stringify({
+            text: contentText,
+            title: parsedData?.title || undefined,
+            format: fmt,
+            aiCompose: Boolean(parsedData?.aiCompose)
+          })
+        });
+        if (!res.ok) {
+          throw new Error(`${fmt.toUpperCase()} তৈরি করা যায়নি`);
+        }
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const base = (parsedData?.title || 'Smriti_Document').replace(/[\\/:*?"<>|]/g, '_');
+        a.download = `${base}.${fmt === 'word' ? 'docx' : fmt}`;
+        document.body.appendChild(a);
+        a.click();
+        window.URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+      }
+      toast.success('ফাইল সফলভাবে ডাউনলোড হয়েছে!', { id: 'aiDocExport' });
+    } catch (err: any) {
+      toast.error(err?.message || 'ফাইল ডাউনলোড করতে সমস্যা হয়েছে', { id: 'aiDocExport' });
+    } finally {
+      setIsExportingFile(false);
     }
   };
 
@@ -389,7 +437,7 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
   const handleSetReminder = async () => {
     if (!parsedData) return;
 
-    if (parsedData.intent === 'medicine_inquiry') {
+    if (parsedData.intent === 'medicine_inquiry' || parsedData.intent === 'document_export') {
       onClose();
       return;
     }
@@ -566,21 +614,27 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
           </div>
         )}
 
-        {/* Text Input Fallback (Allows typing on any device or noisy environment) */}
+        {/* Text Input Fallback (Supports multi-line copy/paste for PDF / Word / TXT and AI commands) */}
         {mode === 'idle' && (
-          <form onSubmit={handleManualSubmit} className="w-full max-w-sm mb-5 flex items-center gap-2">
+          <form onSubmit={handleManualSubmit} className="w-full max-w-sm mb-5 flex items-end gap-2">
             <div className="relative flex-1">
-              <input
-                type="text"
+              <textarea
+                rows={2}
                 value={manualText}
                 onChange={(e) => setManualText(e.target.value)}
-                placeholder="অথবা লিখে জানান (যেমন: কাল সকাল ৮টায় মিটিং)..."
-                className="w-full bg-white px-4 py-2.5 rounded-full text-xs text-slate-700 border border-slate-200 shadow-xs focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30 pr-10"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleManualSubmit();
+                  }
+                }}
+                placeholder="লিখুন বা বড় লেখা পেস্ট করে বলুন: txt, pdf, word এ দাও..."
+                className="w-full bg-white px-4 py-2.5 rounded-2xl text-xs text-slate-700 border border-slate-200 shadow-xs focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30 pr-11 resize-none leading-relaxed"
               />
               <button
                 type="submit"
                 disabled={!manualText.trim()}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 bg-[#0A7756] text-white rounded-full flex items-center justify-center hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
+                className="absolute right-2 bottom-2.5 w-7 h-7 bg-[#0A7756] text-white rounded-full flex items-center justify-center hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
               </button>
@@ -633,7 +687,36 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
               </div>
             )}
 
-            {parsedData && parsedData.intent !== 'create_note' && parsedData.intent !== 'medicine_inquiry' && (
+            {parsedData?.intent === 'document_export' && (
+              <div className="space-y-2 pt-1">
+                <p className="text-[11px] font-bold text-slate-500">ফাইল হিসেবে ডাউনলোড করুন:</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['pdf', 'word', 'txt'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      disabled={isExportingFile}
+                      onClick={() => handleDownloadDocumentExport([fmt])}
+                      className="flex items-center justify-center gap-1 py-2 px-2.5 rounded-xl bg-emerald-50 hover:bg-[#0A7756] text-[#0A7756] hover:text-white font-bold text-xs border border-emerald-200 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{fmt === 'word' ? 'Word' : fmt.toUpperCase()}</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={isExportingFile}
+                  onClick={() => handleDownloadDocumentExport(['pdf', 'word', 'txt'])}
+                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>সব ফরম্যাট একসাথে (PDF + Word + TXT)</span>
+                </button>
+              </div>
+            )}
+
+            {parsedData && parsedData.intent !== 'create_note' && parsedData.intent !== 'medicine_inquiry' && parsedData.intent !== 'document_export' && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                   <div className="flex items-center text-slate-600 font-medium text-xs">
@@ -665,10 +748,10 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
             onClick={handleSetReminder}
             className="w-full max-w-md bg-gradient-to-r from-emerald-600 to-teal-700 text-white font-bold text-sm py-3.5 rounded-full flex items-center justify-center shadow-lg shadow-emerald-500/30 hover:scale-[1.02] active:scale-95 transition-transform animate-in fade-in zoom-in duration-500 cursor-pointer"
           >
-            {parsedData?.intent === 'medicine_inquiry' ? (
+            {parsedData?.intent === 'medicine_inquiry' || parsedData?.intent === 'document_export' ? (
               <>
                 <X className="w-4 h-4 mr-2" />
-                ঠিক আছে, ধন্যবাদ
+                ঠিক আছে, বন্ধ করুন
               </>
             ) : parsedData?.intent === 'create_note' ? (
               <>

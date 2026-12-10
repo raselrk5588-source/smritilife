@@ -7,6 +7,7 @@ import { promisify } from 'util';
 import PDFDocument from 'pdfkit';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import SystemSettings from '../models/SystemSettings';
+import { buildDocxFromBlocks, extractPlainTextViaOcr, convertBufferToWordDocx, WordBlock } from './pdfToWordService';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,32 +57,174 @@ function findHeadlessBrowserExecutable(): string | null {
   return null;
 }
 
+export type ExportFormat = 'pdf' | 'word' | 'txt';
+
+export interface DocumentExportIntent {
+  targets: ExportFormat[];
+  title?: string;
+  bodyText: string;
+  isComposeRequest: boolean;
+}
+
+export interface GeneratedExportFile {
+  format: ExportFormat;
+  buffer: Buffer;
+  filename: string;
+  mimeType: string;
+  title: string;
+}
+
+function detectFormatTargets(text: string): ExportFormat[] {
+  const clean = (text || '').trim();
+  if (!clean) return [];
+
+  // Remove "source" cues like "text to ...", "txt থেকে ..." before detecting TXT as an output target
+  const withoutSourceCue = clean
+    .replace(/(?:copied|pasted|raw|plain)?\s*(?:text|txt|টেক্সট|লেখা(?:টা|টি)?)\s*(?:to|2|into|থেকে|হতে|টু)\b/gi, ' ')
+    .trim();
+
+  const found: Array<{ fmt: ExportFormat; idx: number }> = [];
+
+  const pdfMatch = /(?:\bpdf\b|পিডিএফ)/i.exec(clean);
+  if (pdfMatch) found.push({ fmt: 'pdf', idx: pdfMatch.index });
+
+  const wordMatch = /(?:\bms\s*word\b|\bword\b|\bdocx?\b|ওয়ার্ড|ওয়ার্ড)/i.exec(clean);
+  if (wordMatch) found.push({ fmt: 'word', idx: wordMatch.index });
+
+  const txtMatch = /(?:\btxt\b|\btext\s*file\b|\btext\b(?=\s*(?:ফাইল|এ|তে|ফরম্যাট|a|e|te|format|করে|বানিয়ে|বানাও|দাও|দিন|দেন|করো|daw|dao|da[ow]|di[on]|koro|lagbe|chai))|টেক্সট\s*(?:ফাইল|এ|তে|ফরম্যাট|করে|বানাও)|টিএক্সটি|নোটপ্যাড|\bnotepad\b)/i.exec(
+    withoutSourceCue
+  );
+  if (txtMatch) found.push({ fmt: 'txt', idx: txtMatch.index });
+
+  found.sort((a, b) => a.idx - b.idx);
+  return found.map(f => f.fmt);
+}
+
+function isCommandOnlyLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.length > 130) return false;
+  if (/^(?:title|শিরোনাম|বিষয়|বিষয়|subject|heading|নাম)\s*[:：\-]/i.test(trimmed)) return false;
+
+  const targets = detectFormatTargets(trimmed);
+  if (targets.length === 0) return false;
+
+  // Strip format words and command/connector filler words; if almost nothing substantive remains, it's a command wrapper line
+  const remainder = trimmed
+    .replace(/(?:\bms\s*word\b|\bword\b|\bdocx?\b|\bpdf\b|\btxt\b|\btext\s*file\b|\btext\b|পিডিএফ|ওয়ার্ড|ওয়ার্ড|টেক্সট\s*ফাইল|টেক্সট|টিএক্সটি|নোটপ্যাড)/gi, ' ')
+    .replace(/(?:to|into|in|as|from|and|or|all|format|formats|file|files|convert|make|create|generate|export|give|send|plz|please|bro|vai|vaiya|apu|sir|boss|this|above|below|থেকে|টু|এ|তে|হিসেবে|ফরম্যাট|ফরম্যাটে|ফাইল|ফাইলে|ফাইলটা|গুলো|সবগুলো|সব|করে|দাও|দে|দিন|দেন|করো|কর|করুন|বানাও|বানিয়ে|তৈরি|কনভার্ট|রূপান্তর|আর|এবং|ও|বা|এটা(?:কে)?|এইটা(?:কে)?|উপরের|নিচের|লেখা(?:টা|টি|গুলো)?|নোট(?:টা|টি)?|আমার|amr|amar|ei|eta|etake|ayta|uporer|nicher|lekha(?:ta|ti)?|kore|kor|koro|daw|dao|dau|de|den|diben|bana[ow]|baniye|banaye|convert|chay|chai|lagbe|a|e|te|ar|ebong|sob|shob)/gi, ' ')
+    .replace(/[\s,.:;\-–—/|&+!?'"()[\]{}*]+/g, '')
+    .trim();
+
+  return remainder.length <= 4;
+}
+
+/**
+ * Unified detector for ANY text/file/note export request to PDF, Word (.docx), or TXT (.txt) — single or multi-format.
+ */
+export const detectDocumentExportIntent = (rawText: string): DocumentExportIntent | null => {
+  if (!rawText) return null;
+  const clean = rawText.trim();
+  if (!clean) return null;
+
+  const lines = clean.replace(/\r\n/g, '\n').split('\n');
+  const nonEmptyIndices = lines
+    .map((l, idx) => ({ l, idx }))
+    .filter(x => x.l.trim().length > 0);
+
+  let commandFocusText = clean;
+  let hasLeadingCmdLine = false;
+  let hasTrailingCmdLine = false;
+
+  if (nonEmptyIndices.length >= 2) {
+    const first = nonEmptyIndices[0];
+    const last = nonEmptyIndices[nonEmptyIndices.length - 1];
+    if (isCommandOnlyLine(first.l)) {
+      hasLeadingCmdLine = true;
+      commandFocusText = first.l;
+    } else if (isCommandOnlyLine(last.l)) {
+      hasTrailingCmdLine = true;
+      commandFocusText = last.l;
+    }
+  }
+
+  let targets = detectFormatTargets(commandFocusText);
+  if (targets.length === 0) {
+    targets = detectFormatTargets(clean);
+  }
+  if (targets.length === 0) return null;
+
+  // Check if user truly asked to convert/export vs merely mentioning a saved document name (e.g. "আমার পাসপোর্ট পিডিএফ দাও")
+  const hasExplicitAction =
+    targets.length >= 2 ||
+    hasLeadingCmdLine ||
+    hasTrailingCmdLine ||
+    /(?:text|txt|টেক্সট|লেখা(?:টা|টি)?|নোট(?:টা|টি)?)\s*(?:to|2|into|থেকে|টু)\s*(?:pdf|পিডিএফ|word|docx?|ওয়ার্ড|ওয়ার্ড|txt|text)/i.test(clean) ||
+    /(?:কনভার্ট|রূপান্তর|বানাও|বানিয়ে|তৈরি\s*করো|করে\s*দাও|করে\s*দে|করে\s*দিন|করে\s*দেন|এক্সপোর্ট|export|convert|make\s*(?:a\s*)?(?:pdf|word|docx?|txt|text)|create\s*(?:a\s*)?(?:pdf|word|docx?|txt|text)|generate\s*(?:a\s*)?(?:pdf|word|docx?|txt|text)|into\s*(?:pdf|word|docx?|txt)|to\s*(?:pdf|word|docx?|txt)|kore\s*da[ow]|kore\s*de[n]?|bana[ow]|baniye|banaye)/i.test(clean) ||
+    /(?:pdf|পিডিএফ|word|docx?|ওয়ার্ড|ওয়ার্ড|txt)\s*(?:-?(?:এ|তে)|\s+(?:এ|তে|a|e|te))\s*(?:দাও|দে|দিন|দেন|করো|করে|চাই|লাগবে|da[ow]|di[on]|koro|chai|lagbe)/i.test(clean) ||
+    /(?:এটা(?:কে)?|এইটা(?:কে)?|উপরের\s*লেখা(?:টা|টি)?|এই\s*লেখা(?:টা|টি)?)\s+.*?(?:pdf|পিডিএফ|word|docx?|ওয়ার্ড|ওয়ার্ড|txt)/i.test(clean) ||
+    /^(?:text\s*to\s*)?(?:pdf|word|docx?|txt|পিডিএফ|ওয়ার্ড|ওয়ার্ড)(?:\s*file|\s*ফাইল)?[!?.]*$/i.test(clean) ||
+    clean.length >= 220;
+
+  if (!hasExplicitAction) {
+    return null;
+  }
+
+  // Isolate pasted body text cleanly without chopping off real content
+  let bodyLines = [...lines];
+  if (hasLeadingCmdLine) {
+    bodyLines.splice(nonEmptyIndices[0].idx, 1);
+  }
+  if (hasTrailingCmdLine) {
+    const lastIdx = nonEmptyIndices[nonEmptyIndices.length - 1].idx - (hasLeadingCmdLine ? 1 : 0);
+    if (lastIdx >= 0 && lastIdx < bodyLines.length) {
+      bodyLines.splice(lastIdx, 1);
+    }
+  }
+
+  let bodyText = bodyLines.join('\n').trim();
+  if (!hasLeadingCmdLine && !hasTrailingCmdLine) {
+    bodyText = clean
+      .replace(/^(?:(?:copied|pasted|raw|text|txt|নিচের\s*লেখাটা|এই\s*লেখাটা|এইটা|এটা|আমার\s*নোটটা|টেক্সট)?\s*(?:to|থেকে|টু)?\s*(?:pdf|পিডিএফ|word|docx?|ওয়ার্ড|ওয়ার্ড|txt|text(?:\s*file)?)(?:[\s,/&]+(?:ও|আর|এবং|and|or)?[\s,/&]*(?:pdf|পিডিএফ|word|docx?|ওয়ার্ড|ওয়ার্ড|txt|text(?:\s*file)?))*(?:\s*(?:এ|তে|a|e|te|করে|বানিয়ে|বানাও|দাও|দিন|দেন|করো|কনভার্ট|রূপান্তর|file|kore|daw|dao|koro))*\s*[:：\-\n]+\s*)/i, '')
+      .replace(/(?:[\n,।]+\s*|\s+)(?:এটা(?:কে)?|এইটা(?:কে)?|উপরের\s*লেখা(?:টা|টি)?|এই\s*লেখা(?:টা|টি)?)?\s*(?:to\s*)?(?:pdf|পিডিএফ|word|docx?|ওয়ার্ড|ওয়ার্ড|txt|text(?:\s*file)?)(?:[\s,/&]+(?:ও|আর|এবং|and|or)?[\s,/&]*(?:pdf|পিডিএফ|word|docx?|ওয়ার্ড|ওয়ার্ড|txt|text(?:\s*file)?))*(?:-?এ|-?তে|\s+এ|\s+তে|\s+a|\s+e|\s+te)?\s*(?:কনভার্ট|রূপান্তর|বানাও|বানিয়ে\s*দাও|করে\s*দাও|করে\s*দে|করে\s*দিন|দাও|করো|লাগবে|চাই|kore\s*da[ow]|bana[ow]|banaye\s*da[ow]|convert\s*koro|koro|daw|dao)?[.!?\s]*$/i, '')
+      .trim();
+  }
+
+  // Extract explicit Title: / শিরোনাম: on first body line
+  let extractedTitle: string | undefined;
+  const splitBody = bodyText.split(/\r?\n/);
+  if (splitBody.length > 1) {
+    const titleMatch = splitBody[0].match(/^(?:title|শিরোনাম|বিষয়|বিষয়|subject|heading|নাম)\s*[:：\-]\s*(.+)$/i);
+    if (titleMatch && titleMatch[1].trim()) {
+      extractedTitle = titleMatch[1].trim();
+      bodyText = splitBody.slice(1).join('\n').trim();
+    }
+  }
+
+  // Check if user wants AI to compose short prompt from scratch (ONLY on short prompts, never on copied articles)
+  const hasComposeCue =
+    /(?:^|[\s,])(?:লিখে|রচনা|আবেদন(?:পত্র)?|দরখাস্ত|চিঠি|লেটার|ইমেইল|রিপোর্ট\s*লিখে|সিভি\s*বানিয়ে|application|letter|essay|email|compose|write\s+(?:a|an|me))(?=$|[\s,.!?])/i.test(clean);
+  const nonEmptyBodyCount = bodyText.split(/\r?\n/).filter(l => l.trim().length > 0).length;
+  const isComposeRequest = hasComposeCue && bodyText.length < 180 && nonEmptyBodyCount <= 2;
+
+  if (isComposeRequest && !bodyText) {
+    bodyText = clean;
+  }
+
+  return {
+    targets,
+    title: extractedTitle,
+    bodyText,
+    isComposeRequest
+  };
+};
+
 /**
  * Detects if user text is asking to convert text (or compose/export text) to a PDF file.
  * Avoids false triggers on fetching already-saved PDFs like "আমার পাসপোর্ট পিডিএফ দাও".
  */
 export const looksTextToPdfRequest = (text: string): boolean => {
-  if (!text) return false;
-  const clean = text.trim();
-
-  // Never catch PDF -> Word requests here
-  if (/(?:\bword\b|\bdocx?\b|ওয়ার্ড|ওয়ার্ড)/i.test(clean)) return false;
-
-  const hasPdfWord = /(?:\bpdf\b|পিডিএফ)/i.test(clean);
-  if (!hasPdfWord) return false;
-
-  const isExplicitTextToPdf =
-    /(?:text\s*(?:to|2|থেকে)\s*pdf|txt\s*(?:to|2)\s*pdf|টেক্সট\s*(?:থেকে|টু)?\s*(?:pdf|পিডিএফ)|লেখা(?:টা|টি|গুলো)?\s*(?:pdf|পিডিএফ))/i.test(clean);
-  if (isExplicitTextToPdf) return true;
-
-  const hasBuildOrConvertVerb =
-    /(?:কনভার্ট|রূপান্তর|বানাও|বানিয়ে|তৈরি\s*করো|করে\s*দাও|করে\s*দে|করে\s*দিন|করে\s*দেন|লিখে\s*(?:pdf|পিডিএফ)|(?:pdf|পিডিএফ)\s*(?:করো|কর|বানাও|তৈরি|koro|kor|banaw|banao|kore\s*da[ow])|convert|make\s*(?:a\s*)?pdf|create\s*(?:a\s*)?pdf|generate\s*(?:a\s*)?pdf|into\s*pdf|to\s*pdf|kore\s*da[ow]|kore\s*de[n]?|bana[ow]|baniye|a\s*kore|e\s*kore|তে\s*করে|তে\s*কনভার্ট)/i.test(clean);
-  if (hasBuildOrConvertVerb) return true;
-
-  // Bare prompt like "pdf" or "pdf করে"
-  if (/^(?:text\s*to\s*)?pdf(?:\s*file|\s*ফাইল)?[!?.]*$/i.test(clean)) return true;
-
-  return false;
+  const intent = detectDocumentExportIntent(text);
+  return Boolean(intent && intent.targets.includes('pdf'));
 };
 
 /**
@@ -624,13 +767,13 @@ async function renderWithPdfKit(title: string, blocks: PdfBlock[]): Promise<Buff
 }
 
 /**
- * Main entry point: Converts raw text / AI-composed prompt / structured blocks into a PDF Buffer & clean filename.
+ * Helper to resolve title + blocks (or plain text) uniformly for PDF, Word, and TXT exports
  */
-export async function convertTextToPdfBuffer(input: {
+async function resolveStructuredExportInput(input: {
   rawInput: string;
   explicitTitle?: string;
   alreadyCleanBody?: boolean;
-}): Promise<TextToPdfResult> {
+}): Promise<{ title: string; blocks: PdfBlock[]; plainText: string }> {
   let finalTitle = input.explicitTitle?.trim() || '';
   let blocks: PdfBlock[] = [];
 
@@ -638,18 +781,105 @@ export async function convertTextToPdfBuffer(input: {
     const parsed = parseTextIntoBlocks(input.rawInput, finalTitle);
     finalTitle = parsed.title;
     blocks = parsed.blocks;
-  } else {
-    const extracted = extractInlineTextForPdf(input.rawInput);
-    if (extracted.isComposeRequest) {
-      const composed = await composeDocumentWithAI(extracted.bodyText);
-      finalTitle = finalTitle || composed.title;
-      blocks = composed.blocks;
-    } else {
-      const parsed = parseTextIntoBlocks(extracted.bodyText, finalTitle || extracted.title);
-      finalTitle = parsed.title;
-      blocks = parsed.blocks;
-    }
+    return { title: finalTitle, blocks, plainText: input.rawInput.trim() };
   }
+
+  const intent = detectDocumentExportIntent(input.rawInput);
+  if (intent?.isComposeRequest) {
+    const composed = await composeDocumentWithAI(intent.bodyText);
+    finalTitle = finalTitle || composed.title;
+    blocks = composed.blocks;
+    const plainLines = blocks.map(b => {
+      if (b.type === 'table') {
+        return [b.headers?.join(' | '), ...(b.rows || []).map(r => r.join(' | '))].filter(Boolean).join('\n');
+      }
+      if (b.type === 'bullet') return `• ${b.text || ''}`;
+      return b.text || '';
+    });
+    return { title: finalTitle, blocks, plainText: plainLines.join('\n\n').trim() };
+  }
+
+  const cleanBody = intent?.bodyText || extractInlineTextForPdf(input.rawInput).bodyText || input.rawInput;
+  const resolvedTitle = finalTitle || intent?.title;
+  const parsed = parseTextIntoBlocks(cleanBody, resolvedTitle);
+  return { title: parsed.title, blocks: parsed.blocks, plainText: cleanBody.trim() };
+}
+
+/**
+ * Converts raw text / AI-composed prompt into a formatted Word (.docx) Buffer
+ */
+export async function convertTextToWordBuffer(input: {
+  rawInput: string;
+  explicitTitle?: string;
+  alreadyCleanBody?: boolean;
+}): Promise<GeneratedExportFile> {
+  const { title, blocks } = await resolveStructuredExportInput(input);
+  const docxRes = await buildDocxFromBlocks(blocks as WordBlock[], title);
+  return {
+    format: 'word',
+    buffer: docxRes.buffer,
+    filename: docxRes.filename,
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    title: docxRes.title
+  };
+}
+
+/**
+ * Converts raw text / AI-composed prompt into a clean UTF-8 .txt Buffer (with BOM for universal Bangla display)
+ */
+export async function convertTextToTxtBuffer(input: {
+  rawInput: string;
+  explicitTitle?: string;
+  alreadyCleanBody?: boolean;
+}): Promise<GeneratedExportFile> {
+  const { title, plainText } = await resolveStructuredExportInput(input);
+  const safeBaseName = (title || 'Smriti_Document')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .trim()
+    .substring(0, 60) || 'Smriti_Document';
+
+  const body = (plainText || input.rawInput || '').replace(/\r?\n/g, '\r\n');
+  const finalContent = input.explicitTitle ? `${input.explicitTitle}\r\n${'='.repeat(Math.min(40, input.explicitTitle.length))}\r\n\r\n${body}` : body;
+  const buffer = Buffer.from('\uFEFF' + finalContent, 'utf8');
+
+  return {
+    format: 'txt',
+    buffer,
+    filename: `${safeBaseName}.txt`,
+    mimeType: 'text/plain; charset=utf-8',
+    title: safeBaseName
+  };
+}
+
+/**
+ * Unified text exporter supporting PDF, Word (.docx), and TXT (.txt)
+ */
+export async function convertAnyTextByFormat(
+  format: ExportFormat,
+  input: { rawInput: string; explicitTitle?: string; alreadyCleanBody?: boolean }
+): Promise<GeneratedExportFile> {
+  if (format === 'word') return convertTextToWordBuffer(input);
+  if (format === 'txt') return convertTextToTxtBuffer(input);
+  const pdfRes = await convertTextToPdfBuffer(input);
+  return {
+    format: 'pdf',
+    buffer: pdfRes.buffer,
+    filename: pdfRes.filename,
+    mimeType: 'application/pdf',
+    title: pdfRes.title
+  };
+}
+
+/**
+ * Main entry point: Converts raw text / AI-composed prompt / structured blocks into a PDF Buffer & clean filename.
+ */
+export async function convertTextToPdfBuffer(input: {
+  rawInput: string;
+  explicitTitle?: string;
+  alreadyCleanBody?: boolean;
+}): Promise<TextToPdfResult> {
+  const { title: finalTitle, blocks } = await resolveStructuredExportInput(input);
 
   const safeBaseName = (finalTitle || 'Smriti_Document')
     .replace(/\.[^.]+$/, '')
@@ -762,6 +992,74 @@ async function renderImageToPdfBuffer(imageBuffer: Buffer): Promise<Buffer> {
       reject(err);
     }
   });
+}
+
+/**
+ * Converts any uploaded/saved file buffer (PDF, Image, DOCX, TXT, MD, CSV) into PDF, Word (.docx), or TXT (.txt)
+ */
+export async function convertFileBufferByFormat(
+  targetFormat: ExportFormat,
+  fileBuffer: Buffer,
+  mimeType: string = '',
+  filename: string = 'document',
+  explicitTitle?: string
+): Promise<GeneratedExportFile> {
+  const m = mimeType.toLowerCase();
+  const f = filename.toLowerCase();
+  const cleanTitle = (explicitTitle || filename.replace(/\.[^.]+$/, '') || 'Smriti_Document')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .trim()
+    .substring(0, 60) || 'Smriti_Document';
+
+  const isPdf = m.includes('pdf') || /\.pdf$/i.test(f);
+  const isImage = m.startsWith('image/') || /\.(?:jpg|jpeg|png|webp|bmp)$/i.test(f);
+  const isDocx = m.includes('wordprocessingml') || m.includes('msword') || /\.docx$/i.test(f);
+
+  if (targetFormat === 'pdf') {
+    if (isPdf) {
+      return { format: 'pdf', buffer: fileBuffer, filename: `${cleanTitle}.pdf`, mimeType: 'application/pdf', title: cleanTitle };
+    }
+    const pdfRes = await convertFileBufferToPdf(fileBuffer, mimeType, filename, explicitTitle);
+    return { format: 'pdf', buffer: pdfRes.buffer, filename: pdfRes.filename, mimeType: 'application/pdf', title: pdfRes.title };
+  }
+
+  if (targetFormat === 'word') {
+    if (isDocx) {
+      return {
+        format: 'word',
+        buffer: fileBuffer,
+        filename: `${cleanTitle}.docx`,
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        title: cleanTitle
+      };
+    }
+    if (isPdf || isImage) {
+      const wordRes = await convertBufferToWordDocx(fileBuffer, mimeType, filename, cleanTitle);
+      return {
+        format: 'word',
+        buffer: wordRes.buffer,
+        filename: wordRes.filename,
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        title: wordRes.title
+      };
+    }
+    const rawText = fileBuffer.toString('utf8');
+    return await convertTextToWordBuffer({ rawInput: rawText, explicitTitle: cleanTitle, alreadyCleanBody: true });
+  }
+
+  // targetFormat === 'txt'
+  if (isPdf || isImage) {
+    const ocrRes = await extractPlainTextViaOcr(fileBuffer, mimeType, filename, cleanTitle);
+    return await convertTextToTxtBuffer({ rawInput: ocrRes.text, explicitTitle: ocrRes.title, alreadyCleanBody: true });
+  }
+  if (isDocx) {
+    const extracted = extractTextFromDocxBuffer(fileBuffer);
+    if (!extracted.trim()) throw new Error('Word ফাইল থেকে লেখা বের করা যায়নি');
+    return await convertTextToTxtBuffer({ rawInput: extracted, explicitTitle: cleanTitle, alreadyCleanBody: true });
+  }
+
+  const rawText = fileBuffer.toString('utf8').replace(/^\uFEFF/, '');
+  return await convertTextToTxtBuffer({ rawInput: rawText, explicitTitle: cleanTitle, alreadyCleanBody: true });
 }
 
 /**

@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { matchRelativeDuration, parseBengaliTime, parseRelativeDate, transcribeAudioMessage } from '../services/aiWhatsAppService';
 import { synthesizeBanglaFemaleVoice } from '../services/voiceReplyService';
+import { detectDocumentExportIntent } from '../services/textToPdfService';
 import { handleMedicineInquiry } from './whatsappController';
 import { 
   parseExpenseInput, 
@@ -95,6 +96,25 @@ export const parseCommand = async (req: Request, res: Response) => {
             title: "💊 ওষুধের রিমাইন্ডার তথ্য",
             content: medAnswer,
             message: medAnswer
+          }
+        });
+      }
+
+      // Check if command is asking to convert pasted/written text into PDF, Word (.docx), or TXT
+      const docExport = detectDocumentExportIntent(command);
+      if (docExport && (docExport.bodyText.length >= 10 || docExport.isComposeRequest)) {
+        const formatNames = docExport.targets
+          .map(t => (t === 'word' ? 'Word (.docx)' : t === 'txt' ? 'TXT (.txt)' : 'PDF'))
+          .join(', ');
+        return res.json({
+          success: true,
+          data: {
+            intent: 'document_export',
+            targets: docExport.targets,
+            title: docExport.title || 'Smriti_Document',
+            content: docExport.bodyText || command,
+            aiCompose: docExport.isComposeRequest,
+            message: `আপনার লেখাটি ${formatNames} ফাইলে ডাউনলোডের জন্য প্রস্তুত! নিচের বাটনে ট্যাপ করুন।`
           }
         });
       }

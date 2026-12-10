@@ -224,25 +224,17 @@ function buildDocxTable(headers: string[] = [], rows: string[][] = []): Table | 
 }
 
 /**
- * Convert a PDF or Document Image buffer into a formatted Microsoft Word (.docx) Buffer
+ * Build a formatted Microsoft Word (.docx) Buffer from structured blocks
  */
-export async function convertBufferToWordDocx(
-  fileBuffer: Buffer,
-  mimeType: string,
-  originalFilename: string = 'document.pdf',
+export async function buildDocxFromBlocks(
+  blocks: WordBlock[],
   customTitle?: string
 ): Promise<WordConversionResult> {
-  const { title: extractedTitle, blocks } = await extractStructuredDocumentContent(
-    fileBuffer,
-    mimeType,
-    originalFilename
-  );
-
-  const cleanBaseName = (customTitle || extractedTitle || originalFilename || 'converted_document')
+  const cleanBaseName = (customTitle || 'Smriti_Document')
     .replace(/\.[^.]+$/, '')
     .replace(/[\\/:*?"<>|]/g, '_')
     .trim()
-    .substring(0, 60) || 'converted_document';
+    .substring(0, 60) || 'Smriti_Document';
 
   const children: Array<Paragraph | Table> = [];
   let numberedIdx = 0;
@@ -404,5 +396,71 @@ export async function convertBufferToWordDocx(
     filename: `${cleanBaseName}.docx`,
     title: cleanBaseName,
     blockCount: blocks.length
+  };
+}
+
+/**
+ * Convert a PDF or Document Image buffer into a formatted Microsoft Word (.docx) Buffer
+ */
+export async function convertBufferToWordDocx(
+  fileBuffer: Buffer,
+  mimeType: string,
+  originalFilename: string = 'document.pdf',
+  customTitle?: string
+): Promise<WordConversionResult> {
+  const { title: extractedTitle, blocks } = await extractStructuredDocumentContent(
+    fileBuffer,
+    mimeType,
+    originalFilename
+  );
+
+  return buildDocxFromBlocks(blocks, customTitle || extractedTitle || originalFilename || 'converted_document');
+}
+
+/**
+ * Extract plain readable UTF-8 text from a PDF or Document Image via OCR
+ */
+export async function extractPlainTextViaOcr(
+  fileBuffer: Buffer,
+  mimeType: string,
+  originalFilename: string = 'document.pdf',
+  customTitle?: string
+): Promise<{ title: string; text: string }> {
+  const { title, blocks } = await extractStructuredDocumentContent(
+    fileBuffer,
+    mimeType,
+    originalFilename
+  );
+
+  const lines: string[] = [];
+  let numberedCounter = 0;
+  for (const b of blocks) {
+    if (!b) continue;
+    if (b.type === 'table') {
+      numberedCounter = 0;
+      if (b.headers && b.headers.length > 0) lines.push(b.headers.join(' | '));
+      for (const row of b.rows || []) {
+        if (Array.isArray(row)) lines.push(row.join(' | '));
+      }
+      lines.push('');
+      continue;
+    }
+    const t = (b.text || '').trim();
+    if (!t) continue;
+    if (b.type === 'numbered') {
+      numberedCounter += 1;
+      lines.push(/^\d+[.)]\s+/.test(t) ? t : `${numberedCounter}. ${t}`);
+    } else if (b.type === 'bullet') {
+      numberedCounter = 0;
+      lines.push(`• ${t}`);
+    } else {
+      numberedCounter = 0;
+      lines.push(t);
+    }
+  }
+
+  return {
+    title: customTitle || title || originalFilename.replace(/\.[^.]+$/, '') || 'Smriti_Document',
+    text: lines.join('\n').trim()
   };
 }

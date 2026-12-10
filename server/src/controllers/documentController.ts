@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import UserDocument from '../models/UserDocument';
 import { detectDocumentCategory, saveFileToDisk, getDocumentBuffer } from '../services/documentService';
 import { convertBufferToWordDocx } from '../services/pdfToWordService';
-import { convertTextToPdfBuffer } from '../services/textToPdfService';
+import { convertTextToPdfBuffer, convertAnyTextByFormat, convertFileBufferByFormat, ExportFormat } from '../services/textToPdfService';
 import path from 'path';
 import fs from 'fs';
 
@@ -375,6 +375,83 @@ export const convertTextToPdfEndpoint = async (req: Request, res: Response) => {
     return res.status(500).json({
       success: false,
       message: error.message || 'PDF তৈরি করা সম্ভব হয়নি'
+    });
+  }
+};
+
+/**
+ * POST /api/documents/text-export - Convert pasted/written text or AI prompt to PDF, Word (.docx), or TXT (.txt)
+ */
+export const exportTextToFileEndpoint = async (req: Request, res: Response) => {
+  try {
+    const { text, title, format = 'pdf', aiCompose } = req.body;
+    if (!text || !String(text).trim()) {
+      return res.status(400).json({ success: false, message: 'অনুগ্রহ করে টেক্সট বা লেখা দিন' });
+    }
+
+    const safeFormat: ExportFormat =
+      format === 'word' || format === 'docx' ? 'word' : format === 'txt' ? 'txt' : 'pdf';
+
+    const result = await convertAnyTextByFormat(safeFormat, {
+      rawInput: String(text),
+      explicitTitle: title ? String(title).trim() : undefined,
+      alreadyCleanBody: !aiCompose
+    });
+
+    res.setHeader('Content-Type', result.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(result.filename)}"`
+    );
+    return res.send(result.buffer);
+  } catch (error: any) {
+    console.error('[DocumentController] exportTextToFileEndpoint error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'ফাইল তৈরি করা সম্ভব হয়নি'
+    });
+  }
+};
+
+/**
+ * GET /api/documents/:id/convert?format=pdf|word|txt - Convert an existing vault document to PDF, Word, or TXT
+ */
+export const convertSavedDocumentEndpoint = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    const rawFormat = String(req.query.format || 'word').toLowerCase();
+    const safeFormat: ExportFormat =
+      rawFormat === 'txt' ? 'txt' : rawFormat === 'pdf' ? 'pdf' : 'word';
+
+    const doc = await UserDocument.findOne({ _id: req.params.id, userId });
+    if (!doc) {
+      return res.status(404).json({ success: false, message: 'ডকুমেন্ট খুঁজে পাওয়া যায়নি' });
+    }
+
+    const fileBuffer = await getDocumentBuffer(doc);
+    if (!fileBuffer) {
+      return res.status(404).json({ success: false, message: 'মূল ফাইল স্টোরেজে পাওয়া যায়নি' });
+    }
+
+    const result = await convertFileBufferByFormat(
+      safeFormat,
+      fileBuffer,
+      doc.mimeType || 'application/pdf',
+      doc.fileName || `${doc.title}.pdf`,
+      doc.title
+    );
+
+    res.setHeader('Content-Type', result.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(result.filename)}"`
+    );
+    return res.send(result.buffer);
+  } catch (error: any) {
+    console.error('[DocumentController] convertSavedDocumentEndpoint error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'ফাইল রূপান্তর করা সম্ভব হয়নি'
     });
   }
 };
