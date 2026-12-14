@@ -34,7 +34,11 @@ import {
   Loader2,
   User,
   Phone,
-  Gift
+  Gift,
+  ShieldAlert,
+  FileOutput,
+  Droplet,
+  Baby
 } from 'lucide-react';
 
 const heroFeatures = [
@@ -79,6 +83,24 @@ const heroFeatures = [
     title: 'সেহরিতে ঘুম ভাঙা নিয়ে দুশ্চিন্তা?',
     highlight: 'সময়মতো ওয়েক-আপ অ্যালার্মে ঘুম ভাঙিয়ে দেবে SmritiLife!',
     subtitle: 'বাংলাদেশের ৬৪ জেলার সঠিক সেহরি ও ইফতারের সময়সূচী এবং ঘুম ভাঙানোর জন্য উচ্চশব্দে রিং অ্যালার্মের সুবিধা।'
+  },
+  {
+    badge: 'জরুরি SOS ও ভয়েস কল',
+    title: 'বিপদে পড়লে এক ক্লিকে সাহায্য!',
+    highlight: 'WhatsApp অ্যালার্ট, লাইভ লোকেশন ও সরাসরি ভয়েস কল!',
+    subtitle: '"SOS", "হেল্প" বা "বাঁচাও" লিখলেই আপনার জরুরি অভিভাবকদের কাছে তাৎক্ষণিক লোকেশন মেসেজ ও সরাসরি মোবাইল ফোন কল পৌঁছে যাবে।'
+  },
+  {
+    badge: 'স্মার্ট PDF ও ইমেজ রিসাইজ',
+    title: 'NID PDF বা পাসপোর্ট ছবি দরকার?',
+    highlight: 'ছবি থেকেই ১ পেজে NID PDF ও অটো পাসপোর্ট সাইজ!',
+    subtitle: '২ পাশের NID ছবি অটো-ক্রপ করে ১ পেজে PDF, যেকোনো ছবি পাসপোর্ট/কাস্টম সাইজ এবং লেখা থেকে PDF, Word ও TXT বানান নিমেষেই।'
+  },
+  {
+    badge: 'পিরিয়ড ও প্রেগন্যান্সি কেয়ার',
+    title: 'নারী স্বাস্থ্য ও মাতৃত্বকালীন যত্ন',
+    highlight: 'পিরিয়ড সাইকেল ও সাপ্তাহিক প্রেগন্যান্সি ট্র্যাকার!',
+    subtitle: 'সঠিক পিরিয়ড তারিখ ও ওভুলেশন পূর্বাভাস এবং গর্ভকালীন প্রতি সপ্তাহের শিশুর বৃদ্ধি, চেকআপ ও যত্নের সম্পূর্ণ গাইড পান WhatsApp-এই।'
   }
 ];
 
@@ -93,7 +115,7 @@ const faqs = [
   },
   {
     question: 'কী কাজে লাগে SmritiLife?',
-    answer: 'দৈনন্দিন গুরুত্বপূর্ণ কাজের রিমাইন্ডার, ঘুম ভাঙার ওয়েক-আপ অ্যালার্ম, সময়মতো ওষুধ খাওয়ার রুটিন, দৈনিক খরচ ও ধার-দেনার হিসাব, প্রিয়জনকে বিশেষ দিনের শুভেচ্ছা বার্তা, সেহরি-ইফতারের সময়সূচী এবং জরুরি ফাইল ও নোট সংরক্ষণে এটি প্রতিটি পদক্ষেপে আপনার বিশ্বস্ত ডিজিটাল সহকারী হিসেবে কাজ করে।'
+    answer: 'দৈনন্দিন কাজের রিমাইন্ডার, ওয়েক-আপ অ্যালার্ম, ওষুধের রুটিন, জরুরি SOS অ্যালার্ট ও ভয়েস কল, স্মার্ট PDF/Word কনভার্টার, NID ১-পেজ PDF ও পাসপোর্ট ইমেজ রিসাইজ, পিরিয়ড ও প্রেগন্যান্সি ট্র্যাকার, দৈনিক খরচ ও ধার-দেনার হিসাব, বিশেষ দিনের শুভেচ্ছা এবং ডকুমেন্ট ভল্ট—সবকিছুই একটি WhatsApp অ্যাসিস্ট্যান্টে পাবেন।'
   },
   {
     question: 'আমি কি নিজের পাশাপাশি অন্যদের নম্বরেও মেসেজ পাঠাতে পারব?',
@@ -736,6 +758,62 @@ export default function Landing() {
               </span>
             </div>
 
+            {/* Feature 11: Emergency SOS & Voice Call */}
+            <div className="bg-white/80 backdrop-blur-xl border border-red-200/70 p-5 sm:p-6 rounded-3xl shadow-[0_10px_30px_rgba(220,38,38,0.05)] hover:shadow-[0_20px_45px_rgba(220,38,38,0.16)] hover:-translate-y-2 transition-all duration-300 flex flex-col items-center text-center group">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-red-600 to-rose-500 text-white flex items-center justify-center mb-4 shadow-md shadow-red-600/25 group-hover:scale-110 group-hover:rotate-3 transition-transform">
+                <ShieldAlert className="w-7 h-7" />
+              </div>
+              <h3 className="font-black text-slate-900 text-lg mb-1.5">জরুরি SOS অ্যালার্ট ও ভয়েস কল</h3>
+              <p className="text-xs sm:text-sm text-slate-600 font-normal leading-relaxed mb-4">
+                বিপদে "SOS", "হেল্প" বা "বাঁচাও" লিখলেই জরুরি কন্টাক্টদের কাছে লাইভ লোকেশন মেসেজ ও সরাসরি মোবাইল ফোন কল চলে যাবে।
+              </p>
+              <span className="mt-auto inline-flex items-center gap-1 text-[11px] font-bold text-red-700 bg-red-50 px-3 py-1 rounded-full">
+                🚨 লাইভ লোকেশন + সরাসরি কল
+              </span>
+            </div>
+
+            {/* Feature 12: Smart PDF, Word, NID 1-Page & Passport Image Resize */}
+            <div className="bg-white/80 backdrop-blur-xl border border-white/80 p-5 sm:p-6 rounded-3xl shadow-[0_10px_30px_rgba(0,0,0,0.03)] hover:shadow-[0_20px_45px_rgba(6,182,212,0.14)] hover:-translate-y-2 transition-all duration-300 flex flex-col items-center text-center group">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-cyan-600 to-blue-600 text-white flex items-center justify-center mb-4 shadow-md shadow-cyan-600/25 group-hover:scale-110 group-hover:-rotate-3 transition-transform">
+                <FileOutput className="w-7 h-7" />
+              </div>
+              <h3 className="font-black text-slate-900 text-lg mb-1.5">স্মার্ট PDF, Word ও পাসপোর্ট সাইজ</h3>
+              <p className="text-xs sm:text-sm text-slate-600 font-normal leading-relaxed mb-4">
+                NID-এর ২ পাশ অটো-ক্রপ করে ১ পেজে PDF, ফুল ছবি থেকে পাসপোর্ট/কাস্টম সাইজ এবং লেখা বা ফাইল থেকে PDF, Word ও TXT বানান।
+              </p>
+              <span className="mt-auto inline-flex items-center gap-1 text-[11px] font-bold text-cyan-800 bg-cyan-50 px-3 py-1 rounded-full">
+                📄 NID ১-পেজ PDF ও PP রিসাইজ
+              </span>
+            </div>
+
+            {/* Feature 13: Period Cycle Tracker */}
+            <div className="bg-white/80 backdrop-blur-xl border border-white/80 p-5 sm:p-6 rounded-3xl shadow-[0_10px_30px_rgba(0,0,0,0.03)] hover:shadow-[0_20px_45px_rgba(219,39,119,0.14)] hover:-translate-y-2 transition-all duration-300 flex flex-col items-center text-center group">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-pink-600 to-fuchsia-500 text-white flex items-center justify-center mb-4 shadow-md shadow-pink-600/25 group-hover:scale-110 group-hover:rotate-3 transition-transform">
+                <Droplet className="w-7 h-7" />
+              </div>
+              <h3 className="font-black text-slate-900 text-lg mb-1.5">পিরিয়ড সাইকেল ট্র্যাকার</h3>
+              <p className="text-xs sm:text-sm text-slate-600 font-normal leading-relaxed mb-4">
+                পরবর্তী পিরিয়ডের সম্ভাব্য তারিখ, ওভুলেশন ও ফার্টাইল উইন্ডোর হিসাব এবং সময়মতো গোপন WhatsApp রিমাইন্ডার পান।
+              </p>
+              <span className="mt-auto inline-flex items-center gap-1 text-[11px] font-bold text-pink-700 bg-pink-50 px-3 py-1 rounded-full">
+                🌸 স্মার্ট সাইকেল ও ওভুলেশন গাইড
+              </span>
+            </div>
+
+            {/* Feature 14: Pregnancy Care Tracker */}
+            <div className="bg-white/80 backdrop-blur-xl border border-white/80 p-5 sm:p-6 rounded-3xl shadow-[0_10px_30px_rgba(0,0,0,0.03)] hover:shadow-[0_20px_45px_rgba(147,51,234,0.14)] hover:-translate-y-2 transition-all duration-300 flex flex-col items-center text-center group">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-violet-600 to-pink-500 text-white flex items-center justify-center mb-4 shadow-md shadow-violet-600/25 group-hover:scale-110 group-hover:-rotate-3 transition-transform">
+                <Baby className="w-7 h-7" />
+              </div>
+              <h3 className="font-black text-slate-900 text-lg mb-1.5">প্রেগন্যান্সি কেয়ার ট্র্যাকার</h3>
+              <p className="text-xs sm:text-sm text-slate-600 font-normal leading-relaxed mb-4">
+                প্রতি সপ্তাহে শিশুর বৃদ্ধি, সম্ভাব্য ডেলিভারি তারিখ (EDD), মায়ের পুষ্টি ও ডাক্তারের চেকআপ রিমাইন্ডার পান সহজেই।
+              </p>
+              <span className="mt-auto inline-flex items-center gap-1 text-[11px] font-bold text-violet-700 bg-violet-50 px-3 py-1 rounded-full">
+                🤰 সাপ্তাহিক মা ও শিশুর যত্ন
+              </span>
+            </div>
+
             {/* Feature 11: Messenger AI Shop SaaS */}
             <div className="bg-white/80 backdrop-blur-xl border border-white/80 p-5 sm:p-6 rounded-3xl shadow-[0_10px_30px_rgba(0,0,0,0.03)] hover:shadow-[0_20px_45px_rgba(10,119,86,0.18)] hover:-translate-y-2 transition-all duration-300 flex flex-col items-center text-center group sm:col-span-2 lg:col-span-1 xl:col-span-2 bg-gradient-to-br from-emerald-50/50 via-white to-teal-50/40 border-emerald-500/20">
               <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-[#063828] to-[#0A543A] text-emerald-400 flex items-center justify-center mb-4 shadow-md shadow-emerald-950/20 group-hover:scale-110 group-hover:rotate-3 transition-transform">
@@ -921,7 +999,19 @@ export default function Landing() {
                       <div className="w-5 h-5 rounded-full bg-emerald-100 text-[#0A7756] flex items-center justify-center shrink-0">
                         <Check className="w-3.5 h-3.5 stroke-[3]" />
                       </div>
-                      <span>ডকুমেন্ট, প্রেসক্রিপশন ও তথ্য ভল্ট</span>
+                      <span>ডকুমেন্ট ভল্ট, PDF/Word কনভার্টার, NID ১-পেজ PDF ও পাসপোর্ট রিসাইজ</span>
+                    </li>
+                    <li className="flex items-center gap-3">
+                      <div className="w-5 h-5 rounded-full bg-emerald-100 text-[#0A7756] flex items-center justify-center shrink-0">
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </div>
+                      <span>জরুরি SOS অ্যালার্ট (লাইভ লোকেশন + সরাসরি ভয়েস কল)</span>
+                    </li>
+                    <li className="flex items-center gap-3">
+                      <div className="w-5 h-5 rounded-full bg-emerald-100 text-[#0A7756] flex items-center justify-center shrink-0">
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </div>
+                      <span>পিরিয়ড সাইকেল ও সাপ্তাহিক প্রেগন্যান্সি কেয়ার ট্র্যাকার</span>
                     </li>
                     <li className="flex items-center gap-3">
                       <div className="w-5 h-5 rounded-full bg-emerald-100 text-[#0A7756] flex items-center justify-center shrink-0">
