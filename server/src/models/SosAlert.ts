@@ -5,6 +5,8 @@ export interface ISosContactNotification {
   phone: string;
   status: 'sent' | 'failed';
   error?: string;
+  callStatus?: 'sent' | 'failed' | 'skipped';
+  callError?: string;
 }
 
 export interface ISosAlert extends Document {
@@ -48,7 +50,9 @@ const SosAlertSchema: Schema = new Schema(
         name: { type: String, required: true },
         phone: { type: String, required: true },
         status: { type: String, enum: ['sent', 'failed'], default: 'sent' },
-        error: { type: String }
+        error: { type: String },
+        callStatus: { type: String, enum: ['sent', 'failed', 'skipped'] },
+        callError: { type: String }
       }
     ],
     status: { type: String, enum: ['active', 'resolved'], default: 'active' },

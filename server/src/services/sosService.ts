@@ -1,6 +1,7 @@
 import User, { IUser, IEmergencyContact } from '../models/User';
 import SosAlert, { ISosAlert, ISosContactNotification } from '../models/SosAlert';
 import { sendMetaWhatsAppMessage } from '../controllers/whatsappController';
+import { triggerAwajSosVoiceCalls } from './voiceCallService';
 import { normalizeMobile } from '../utils/subscriptionHelper';
 
 export interface TriggerSosParams {
@@ -16,6 +17,7 @@ export interface TriggerSosResult {
   success: boolean;
   alertId?: string;
   contactsNotifiedCount: number;
+  callsPlacedCount: number;
   totalContacts: number;
   contacts: ISosContactNotification[];
   message: string;
@@ -35,6 +37,7 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     return {
       success: false,
       contactsNotifiedCount: 0,
+      callsPlacedCount: 0,
       totalContacts: 0,
       contacts: [],
       message: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।'
@@ -54,10 +57,12 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
   });
   if (recentAlert) {
     console.log(`[SOS] Duplicate SOS trigger suppressed for user ${userId} within 15s`);
+    const prevCallsCount = (recentAlert.emergencyContactsNotified || []).filter(c => c.callStatus === 'sent').length;
     return {
       success: true,
       alertId: recentAlert._id.toString(),
       contactsNotifiedCount: recentAlert.emergencyContactsNotified?.length || 0,
+      callsPlacedCount: prevCallsCount,
       totalContacts: contacts.length,
       contacts: recentAlert.emergencyContactsNotified || [],
       message: '🚨 জরুরি অ্যালার্ট ইতিমধ্যে পাঠানো হয়েছে।'
@@ -121,38 +126,93 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     return msg;
   };
 
-  // Dispatch alert to each emergency contact (deduplicating phone numbers)
+  // Deduplicate contact phone numbers before dispatching
+  const uniqueContacts: Array<{ name: string; phone: string }> = [];
   const dispatchedPhones = new Set<string>();
   for (const contact of contacts) {
     const cleanPhone = normalizeMobile(contact.phone);
     if (!cleanPhone || dispatchedPhones.has(cleanPhone)) continue;
     dispatchedPhones.add(cleanPhone);
+    uniqueContacts.push({ name: contact.name, phone: cleanPhone });
+  }
 
-    const alertText = buildContactAlertMessage(contact.name);
-    try {
-      const sent = await sendMetaWhatsAppMessage(cleanPhone, alertText);
-      if (sent) {
+  // Cooldown check: avoid duplicate outbound voice calls within 60s for the same user
+  const recentCallAlert = await SosAlert.findOne({
+    userId: user._id,
+    createdAt: { $gte: new Date(Date.now() - 60 * 1000) },
+    'emergencyContactsNotified.callStatus': 'sent'
+  }).select('_id').lean();
+
+  const shouldPlaceVoiceCalls = uniqueContacts.length > 0 && !recentCallAlert;
+  const locationHint = address || (user.district ? `${user.district}` : undefined);
+
+  // Dispatch WhatsApp alerts AND AwajDigital SOS Voice Calls in parallel for minimum latency!
+  const whatsappPromise = (async () => {
+    for (const contact of uniqueContacts) {
+      const alertText = buildContactAlertMessage(contact.name);
+      try {
+        const sent = await sendMetaWhatsAppMessage(contact.phone, alertText);
+        if (sent) {
+          notifications.push({
+            name: contact.name,
+            phone: contact.phone,
+            status: 'sent'
+          });
+          notifiedCount++;
+        } else {
+          notifications.push({
+            name: contact.name,
+            phone: contact.phone,
+            status: 'failed',
+            error: 'WhatsApp dispatch failed'
+          });
+        }
+      } catch (err: any) {
         notifications.push({
           name: contact.name,
-          phone: cleanPhone,
-          status: 'sent'
-        });
-        notifiedCount++;
-      } else {
-        notifications.push({
-          name: contact.name,
-          phone: cleanPhone,
+          phone: contact.phone,
           status: 'failed',
-          error: 'WhatsApp dispatch failed'
+          error: err.message || 'Unknown error'
         });
       }
-    } catch (err: any) {
-      notifications.push({
-        name: contact.name,
-        phone: cleanPhone,
-        status: 'failed',
-        error: err.message || 'Unknown error'
+    }
+  })();
+
+  const voiceCallPromise = shouldPlaceVoiceCalls
+    ? triggerAwajSosVoiceCalls({
+        phones: uniqueContacts.map(c => c.phone),
+        userName,
+        userPhone,
+        locationHint,
+        note
+      }).catch(err => ({
+        success: false,
+        calledPhones: [] as string[],
+        failedPhones: uniqueContacts.map(c => c.phone),
+        reason: err?.message || 'voice_call_exception'
+      }))
+    : Promise.resolve({
+        success: false,
+        calledPhones: [] as string[],
+        failedPhones: [] as string[],
+        reason: recentCallAlert ? 'cooldown_60s' : 'no_contacts'
       });
+
+  const [, voiceCallResult] = await Promise.all([whatsappPromise, voiceCallPromise]);
+
+  const calledSet = new Set(voiceCallResult.calledPhones || []);
+  const failedCallSet = new Set(voiceCallResult.failedPhones || []);
+  let callsPlacedCount = 0;
+
+  for (const notif of notifications) {
+    if (calledSet.has(notif.phone)) {
+      notif.callStatus = 'sent';
+      callsPlacedCount++;
+    } else if (failedCallSet.has(notif.phone)) {
+      notif.callStatus = 'failed';
+      notif.callError = voiceCallResult.reason || 'call_failed';
+    } else {
+      notif.callStatus = 'skipped';
     }
   }
 
@@ -175,15 +235,23 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     status: 'active'
   });
 
+  let summaryMessage = '🚨 আপনার কোনো জরুরি কন্টাক্ট সেভ করা নেই। অবিলম্বে জাতীয় জরুরি সেবা ৯৯৯ এ কল করুন!';
+  if (contacts.length > 0) {
+    if (callsPlacedCount > 0) {
+      summaryMessage = `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে হোয়াটসঅ্যাপে এবং ${callsPlacedCount} জনকে সরাসরি ভয়েস কলের মাধ্যমে পাঠানো হয়েছে!`;
+    } else {
+      summaryMessage = `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে পাঠানো হয়েছে!`;
+    }
+  }
+
   return {
     success: true,
     alertId: alert._id.toString(),
     contactsNotifiedCount: notifiedCount,
+    callsPlacedCount,
     totalContacts: contacts.length,
     contacts: notifications,
-    message: contacts.length > 0
-      ? `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে পাঠানো হয়েছে!`
-      : '🚨 আপনার কোনো জরুরি কন্টাক্ট সেভ করা নেই। অবিলম্বে জাতীয় জরুরি সেবা ৯৯৯ এ কল করুন!'
+    message: summaryMessage
   };
 }
 

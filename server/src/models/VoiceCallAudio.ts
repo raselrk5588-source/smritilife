@@ -1,6 +1,6 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
-export type VoiceCallCategory = 'wakeup' | 'sehri' | 'meeting' | 'medicine' | 'general' | 'custom';
+export type VoiceCallCategory = 'wakeup' | 'sehri' | 'meeting' | 'medicine' | 'sos' | 'general' | 'custom';
 
 export interface IVoiceCallAudio extends Document {
   title: string;
@@ -24,7 +24,7 @@ const VoiceCallAudioSchema: Schema = new Schema(
     title: { type: String, required: true, trim: true },
     callCategory: {
       type: String,
-      enum: ['wakeup', 'sehri', 'meeting', 'medicine', 'general', 'custom'],
+      enum: ['wakeup', 'sehri', 'meeting', 'medicine', 'sos', 'general', 'custom'],
       default: 'general',
       index: true
     },
