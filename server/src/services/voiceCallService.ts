@@ -356,7 +356,7 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
           sender,
           phone_numbers: [recipient]
         }),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(30000)
       });
 
       const directData = (await directRes.json().catch(() => ({}))) as any;
@@ -435,7 +435,7 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
         phone_numbers: [recipient],
         texts: [resolvedAudio.scriptText]
       }),
-      signal: AbortSignal.timeout(12000)
+      signal: AbortSignal.timeout(30000)
     });
 
     const data = (await res.json().catch(() => ({}))) as any;
@@ -616,7 +616,7 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
           sender,
           phone_numbers: validPhones
         }),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(30000)
       });
 
       const directData = (await directRes.json().catch(() => ({}))) as any;
@@ -658,7 +658,7 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
         phone_numbers: validPhones,
         texts: validPhones.map(() => finalScriptText)
       }),
-      signal: AbortSignal.timeout(15000)
+      signal: AbortSignal.timeout(30000)
     });
 
     const data = (await res.json().catch(() => ({}))) as any;
