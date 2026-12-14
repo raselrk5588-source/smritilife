@@ -3236,9 +3236,12 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // --- STEP 0-SOS: Emergency SOS Trigger & Contact Management ---
-        const isSosTrigger = /^(?:sos|বাঁচাও|জরুরি|বিপদে|বিপদ|emergency|আটকে\s*গেছি|অ্যাক্সিডেন্ট|accident)(?:[!\s\?].*)?$/i.test(cleanText) ||
-          /^help(?:\s+me)?[!.\s]*$/i.test(cleanText) ||
-          /(?:^|\s)(?:বাঁচাও|জরুরি\s*সাহায্য|বিপদে\s*পড়েছি|বিপদে\s*আছি|save\s*me)(?:\s|$|!|\?)/i.test(cleanText);
+        const isSosContactCmd = /^(?:sos\s*contact|ইমার্জেন্সি\s*কন্টাক্ট|জরুরি\s*নম্বর|জরুরি\s*কন্টাক্ট|emergency\s*contact)\b/i.test(cleanText);
+        const isSosTrigger = !isSosContactCmd && (
+          /^(?:sos|এসওএস|বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|bachan|হেল্প|সাহায্য|জরুরি|ইমার্জেন্সি|বিপদে|বিপদ|bipod|bipode|emergency|আটকে\s*গেছি|অ্যাক্সিডেন্ট|accident)(?:[!\s\?।,].*)?$/i.test(cleanText) ||
+          /^(?:help(?:\s+(?:me|plz|please|koro|korun|kor|lagbe|chai))?|amake\s+(?:help|bachao|bachan)\b.*)[!.\s\?]*$/i.test(cleanText) ||
+          /(?:^|\s)(?:বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|আমাকে\s*হেল্প|আমাকে\s*সাহায্য|হেল্প\s*(?:করো|করুন|কর|মি|প্লিজ|লাগবে|চাই)|সাহায্য\s*(?:করো|করুন|কর|চাই|লাগবে)|জরুরি\s*সাহায্য|বিপদে\s*পড়েছি|বিপদে\s*পড়েছি|বিপদে\s*আছি|bipode\s*(?:achi|asi|porechi|poresi)|save\s*me|need\s*help)(?:\s|$|!|\?|।)/i.test(cleanText)
+        );
 
         const isSosSafe = /(?:আমি\s*এখন\s*নিরাপদ|আমি\s*ভালো\s*আছি|সব\s*ঠিক\s*আছে|নিরাপদে\s*আছি|i\s*am\s*safe|im\s*safe|cancel\s*sos|sos\s*off)\b/i.test(cleanText);
 

@@ -114,10 +114,10 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     if (medicalNotes) {
       msg += `🩺 *মেডিকেল নোট:* ${medicalNotes}\n`;
     }
-    if (note && note.trim() && !/^(?:sos|বাঁচাও|help)$/i.test(note.trim())) {
+    if (note && note.trim() && !/^(?:sos|এসওএস|বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|help|help\s*me|হেল্প|সাহায্য)[!.\s\?।]*$/i.test(note.trim())) {
       msg += `📝 *বার্তা:* "${note.trim()}"\n`;
     }
-    if (bloodGroup || medicalNotes || (note && note.trim() && !/^(?:sos|বাঁচাও|help)$/i.test(note.trim()))) {
+    if (bloodGroup || medicalNotes || (note && note.trim() && !/^(?:sos|এসওএস|বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|help|help\s*me|হেল্প|সাহায্য)[!.\s\?।]*$/i.test(note.trim()))) {
       msg += `\n`;
     }
     msg += `🕒 *SOS পাঠানোর সময়:* ${formattedDateTime}\n\n`;

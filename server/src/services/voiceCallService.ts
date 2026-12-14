@@ -515,7 +515,7 @@ export const buildSosVoiceScript = (params: {
   const cleanName = formatTextForBanglaSpeech(params.userName || '') || 'আপনার প্রিয়জন';
   const cleanLocation = params.locationHint ? formatTextForBanglaSpeech(params.locationHint).slice(0, 80) : '';
   const rawNote = (params.note || '').trim();
-  const isGenericSosNote = /^(?:sos|বাঁচাও|help|বিপদ|জরুরি)$/i.test(rawNote);
+  const isGenericSosNote = /^(?:sos|এসওএস|বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|help|help\s*me|help\s*koro|হেল্প|হেল্প\s*(?:করো|করুন|মি)|সাহায্য|সাহায্য\s*(?:করো|করুন|চাই)|বিপদ|জরুরি|ইমার্জেন্সি|emergency)[!.\s\?।]*$/i.test(rawNote);
   const cleanNote = rawNote && !isGenericSosNote ? formatTextForBanglaSpeech(rawNote).slice(0, 80) : '';
 
   let script = `জরুরি সতর্কতা! আমি স্মৃতি লাইফ থেকে বলছি। ${cleanName} এই মুহূর্তে বিপদে আছেন এবং আপনার জরুরি সাহায্য প্রয়োজন।`;
