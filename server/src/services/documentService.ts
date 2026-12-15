@@ -847,6 +847,7 @@ export interface DocumentMatchResult {
   docTypeMismatch?: boolean;
   requestedDocType?: SpecificDocType | null;
   suggestedAlternativeDoc?: IUserDocument | null;
+  relatedDocs?: IUserDocument[];
 }
 
 /**
@@ -947,6 +948,7 @@ export async function findMatchingDocumentWithVersion(
 
   // 2. Score and group matching documents for this item
   const matchingDocsWithScores: Array<{ doc: IUserDocument; score: number }> = [];
+  const relatedDocsWithScores: Array<{ doc: IUserDocument; score: number }> = [];
   let suggestedAlternativeDoc: IUserDocument | null = null;
   let highestAltScore = 0;
 
@@ -1013,6 +1015,9 @@ export async function findMatchingDocumentWithVersion(
         `${docTitle} ${doc.category || ''}`
       );
     if (userAskedForPassportDoc && docLooksLikePassportSizePhoto) {
+      if (score >= 25) {
+        relatedDocsWithScores.push({ doc, score });
+      }
       continue;
     }
 
@@ -1021,12 +1026,15 @@ export async function findMatchingDocumentWithVersion(
         matchingDocsWithScores.push({ doc, score });
       } else {
         // Document matched entity/keyword tokens (e.g. "Roni Sikder") but does not match requested document type (e.g. NID)
-        // Never return this as a false match! Save it as a suggested alternative to ask the user.
+        // Never return this as a false match! Save it in relatedDocs so user can pick by number.
+        relatedDocsWithScores.push({ doc, score });
         if (score > highestAltScore) {
           highestAltScore = score;
           suggestedAlternativeDoc = doc;
         }
       }
+    } else if (score >= 15) {
+      relatedDocsWithScores.push({ doc, score });
     }
   }
 
@@ -1058,6 +1066,31 @@ export async function findMatchingDocumentWithVersion(
   }
 
   if (allMatchingDocs.length === 0) {
+    // Also collect any partial/fuzzy title matches for related suggestions
+    const seenRelatedIds = new Set(relatedDocsWithScores.map(r => String((r.doc as any)._id)));
+    for (const d of userDocs) {
+      const idStr = String((d as any)._id);
+      if (seenRelatedIds.has(idStr)) continue;
+      const dText = `${d.title || ''} ${(d.tags || []).join(' ')} ${d.category || ''}`.toLowerCase();
+      let partialScore = 0;
+      for (const qWord of queryWords) {
+        if (qWord.length < 3) continue;
+        const variants = getTermVariants(qWord);
+        if (variants.some(v => v.length >= 3 && dText.includes(v))) {
+          partialScore += 20;
+        }
+      }
+      if (partialScore > 0) {
+        relatedDocsWithScores.push({ doc: d, score: partialScore });
+        seenRelatedIds.add(idStr);
+      }
+    }
+
+    relatedDocsWithScores.sort(
+      (a, b) => b.score - a.score || new Date(b.doc.createdAt).getTime() - new Date(a.doc.createdAt).getTime()
+    );
+    const relatedDocs = relatedDocsWithScores.slice(0, 8).map(r => r.doc);
+
     return {
       doc: null,
       targetYear,
@@ -1067,7 +1100,8 @@ export async function findMatchingDocumentWithVersion(
       allMatchingDocs: [],
       docTypeMismatch: requestedDocTypes.length > 0,
       requestedDocType: requestedDocTypes[0] || null,
-      suggestedAlternativeDoc
+      suggestedAlternativeDoc: suggestedAlternativeDoc || relatedDocs[0] || null,
+      relatedDocs
     };
   }
 

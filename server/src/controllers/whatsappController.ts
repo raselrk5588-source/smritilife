@@ -157,6 +157,10 @@ export interface ExpenseContextState {
 export const userReminderState = new Map<string, ReminderActionState>();
 export const userWishState = new Map<string, WishPendingState>();
 export const userDocPendingState = new Map<string, DocumentPendingState>();
+export const userDocSelectPendingState = new Map<
+  string,
+  { docs: Array<{ id: string; title: string }>; expiresAt: number }
+>();
 export const userLastMediaContext = new Map<string, { buffer: Buffer; mimeType: string; filename: string; expiresAt: number }>();
 export const userLastTextContext = new Map<string, { text: string; expiresAt: number }>();
 export const userTextToPdfPendingState = new Map<string, { targets: ExportFormat[]; expiresAt: number }>();
@@ -3074,6 +3078,69 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           }
         }
 
+        // If user was shown a numbered list of related documents and replies with a number (1, ২, "1 no") or title:
+        if (userDocSelectPendingState.has(fromNumber) && cleanText && !cleanText.startsWith('/')) {
+          const selectState = userDocSelectPendingState.get(fromNumber)!;
+          if (Date.now() > selectState.expiresAt) {
+            userDocSelectPendingState.delete(fromNumber);
+          } else {
+            const bnToEnDigits: Record<string, string> = { '০':'0','১':'1','২':'2','৩':'3','৪':'4','৫':'5','৬':'6','৭':'7','৮':'8','৯':'9' };
+            const normSelect = cleanText.replace(/[০-৯]/g, d => bnToEnDigits[d] || d).trim();
+            let chosenEntry: { id: string; title: string } | null = null;
+
+            const numMatch = normSelect.match(/^(\d{1,2})\s*(?:\.|no\.?|number|নাম্বার|নম্বর|নং|টা|টি|ta|ti)?(?:\s*(?:দাও|দেখাও|পাঠাও|দিন|দেন|daw|dao|show|send))?$/i);
+            if (numMatch) {
+              const idx = parseInt(numMatch[1], 10) - 1;
+              if (idx >= 0 && idx < selectState.docs.length) {
+                chosenEntry = selectState.docs[idx];
+              }
+            }
+
+            if (!chosenEntry) {
+              const strippedTitle = normSelect
+                .replace(/\b(?:show|send|give|get|daw|dao|de|den|dekhao|pathao)\b/gi, ' ')
+                .replace(/(?:দাও|দেখাও|পাঠাও|দিন|দেন|টা|টি)/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+              if (strippedTitle.length >= 2) {
+                chosenEntry =
+                  selectState.docs.find(d => d.title.toLowerCase() === strippedTitle) ||
+                  selectState.docs.find(
+                    d => d.title.toLowerCase().includes(strippedTitle) || strippedTitle.includes(d.title.toLowerCase())
+                  ) ||
+                  null;
+              }
+            }
+
+            userDocSelectPendingState.delete(fromNumber);
+
+            if (chosenEntry) {
+              const selectedDoc = await UserDocument.findOne({ _id: chosenEntry.id, userId: user._id });
+              if (selectedDoc) {
+                const fileBuffer = await getDocumentBuffer(selectedDoc);
+                const duration = calculateItemDuration(selectedDoc.createdAt);
+                if (fileBuffer) {
+                  const caption = `📸 ${selectedDoc.title} • সেভ: ${duration.savedDateBn}`;
+                  await sendMetaWhatsAppFile(
+                    fromNumber,
+                    fileBuffer,
+                    selectedDoc.fileName || `${selectedDoc.title}.jpg`,
+                    selectedDoc.mimeType || 'image/jpeg',
+                    caption
+                  );
+                } else {
+                  await sendMetaWhatsAppMessage(
+                    fromNumber,
+                    `📁 *${selectedDoc.title}* (সেভ: ${duration.savedDateBn}) খুঁজে পাওয়া গেছে, কিন্তু ফাইলটি এই মুহূর্তে লোড করা যায়নি।`
+                  );
+                }
+                return;
+              }
+            }
+          }
+        }
+
         // If user had uploaded a document earlier and was asked for a title:
         if (userDocPendingState.has(fromNumber)) {
           const pending = userDocPendingState.get(fromNumber)!;
@@ -3711,8 +3778,33 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             return;
           }
 
-          // If docResult indicates a specific requested doc type that wasn't found
-          // ONLY trigger not-found/alternative message if user explicitly wanted a document
+          // If no exact document was found, show numbered list of related documents (so user can reply with 1, 2, ... or title!)
+          if (!docResult.doc && docResult.relatedDocs && docResult.relatedDocs.length > 0 && (hasExplicitDocWord || isExplicitDocFetch || docResult.docTypeMismatch)) {
+            const salutation = user.honorific ? ` ${user.honorific}` : ' ভাই';
+            const queryLabel = (docResult.requestedDocType?.nameBn || docResult.itemKeyword || cleanText).trim();
+            const queryLabelEn = (docResult.requestedDocType?.nameEn || docResult.itemKeyword || cleanText).trim();
+
+            const listItems = docResult.relatedDocs.slice(0, 8).map((d: any) => ({
+              id: String(d._id),
+              title: d.title
+            }));
+
+            userDocSelectPendingState.set(fromNumber, {
+              docs: listItems,
+              expiresAt: Date.now() + 10 * 60 * 1000
+            });
+
+            const numberedList = listItems.map((item, i) => `${i + 1}. ${item.title}`).join('\n');
+
+            const msg = isEng
+              ? `📁 Sorry${salutation}, no exact file named *"${queryLabelEn}"* was found in your memory.\n\nDid you mean one of these related files?\n\n${numberedList}\n\n💡 Reply with the *number* (e.g. *1*) or the *file title* to get it.`
+              : `📁 দুঃখিত${salutation}, আপনার মেমোরিতে *"${queryLabel}"* নামে সরাসরি কিছু পাওয়া যায়নি।\n\nআপনি কি নিচের কোনো ফাইল খুঁজছেন?\n\n${numberedList}\n\n💡 যে ফাইলটি দেখতে চান তার *নম্বর* (যেমন: *1*) অথবা *ফাইলের নাম* লিখে পাঠান।`;
+
+            await sendMetaWhatsAppMessage(fromNumber, msg);
+            return;
+          }
+
+          // If docResult indicates a specific requested doc type that wasn't found and no related docs exist
           if (!docResult.doc && docResult.docTypeMismatch && docResult.requestedDocType && (hasExplicitDocWord || isExplicitDocFetch)) {
             const salutation = user.honorific ? ` ${user.honorific}` : ' ভাই';
             let entityName = docResult.itemKeyword;
@@ -3720,24 +3812,12 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               entityName = entityName.replace(docResult.requestedDocType.pattern, '').trim();
             }
 
-            if (docResult.suggestedAlternativeDoc) {
-              const altDoc = docResult.suggestedAlternativeDoc;
-              const altDuration = calculateItemDuration(altDoc.createdAt);
+            const msg = isEng
+              ? `📁 Sorry${salutation}, no *${docResult.requestedDocType.nameEn}* was found in your memory${entityName ? ` for "${entityName}"` : ''}.\n\n💡 To save a new file, simply send the photo or PDF with a caption!`
+              : `📁 দুঃখিত${salutation}, আপনার মেমোরিতে${entityName ? ` "${entityName}"-এর` : ''} কোনো *${docResult.requestedDocType.nameBn}* খুঁজে পাওয়া যায়নি।\n\n💡 নতুন ফাইল সেভ করতে সরাসরি ছবি বা PDF পাঠিয়ে ক্যাপশনে নামটি লিখে দিন!`;
 
-              const msg = isEng
-                ? `📁 Sorry${salutation}, no *${docResult.requestedDocType.nameEn}* was found in your memory${entityName ? ` for "${entityName}"` : ''}.\n\n💡 However, you have *${altDoc.title}* saved (saved on ${altDuration.savedDateEn}).\nWould you like to see that instead? Reply with: "Show ${altDoc.title}".`
-                : `📁 দুঃখিত${salutation}, আপনার মেমোরিতে${entityName ? ` "${entityName}"-এর` : ''} কোনো *${docResult.requestedDocType.nameBn}* খুঁজে পাওয়া যায়নি।\n\n💡 তবে আপনার মেমোরিতে *${altDoc.title}* সংরক্ষিত আছে (সেভ তারিখ: ${altDuration.savedDateBn})।\nআপনি কি এটি দেখতে চান? দেখতে চাইলে লিখুন: "${altDoc.title} দেখাও"।`;
-
-              await sendMetaWhatsAppMessage(fromNumber, msg);
-              return;
-            } else {
-              const msg = isEng
-                ? `📁 Sorry${salutation}, no *${docResult.requestedDocType.nameEn}* was found in your memory${entityName ? ` for "${entityName}"` : ''}.\n\n💡 To save a new file, simply send the photo or PDF with a caption!`
-                : `📁 দুঃখিত${salutation}, আপনার মেমোরিতে${entityName ? ` "${entityName}"-এর` : ''} কোনো *${docResult.requestedDocType.nameBn}* খুঁজে পাওয়া যায়নি।\n\n💡 নতুন ফাইল সেভ করতে সরাসরি ছবি বা PDF পাঠিয়ে ক্যাপশনে নামটি লিখে দিন!`;
-
-              await sendMetaWhatsAppMessage(fromNumber, msg);
-              return;
-            }
+            await sendMetaWhatsAppMessage(fromNumber, msg);
+            return;
           }
 
           const doc = docResult.doc;
