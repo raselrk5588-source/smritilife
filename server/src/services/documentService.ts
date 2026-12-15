@@ -1004,6 +1004,18 @@ export async function findMatchingDocumentWithVersion(
       score += 50;
     }
 
+    // Disambiguate "Passport" (official travel document) vs "Passport Size Photo" (resized headshot)
+    const userAskedForPassportDoc =
+      /(?:passport|পাসপোর্ট)/i.test(clean) &&
+      !/(?:size|সাইজ|photo|pic|image|ছবি|ফটো|\bpp\b|পিপি)/i.test(clean);
+    const docLooksLikePassportSizePhoto =
+      /(?:passport\s*size|pp\s*size|পাসপোর্ট\s*সাইজ|size\s*photo|photo\s*\/\s*memory)/i.test(
+        `${docTitle} ${doc.category || ''}`
+      );
+    if (userAskedForPassportDoc && docLooksLikePassportSizePhoto) {
+      score -= 120;
+    }
+
     if (score >= 35) {
       if (matchesRequestedType) {
         matchingDocsWithScores.push({ doc, score });
