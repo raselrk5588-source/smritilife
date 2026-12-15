@@ -313,33 +313,43 @@ export function detectImageResizeIntent(rawText: string): ParsedImageResizeInten
   }
 
   // BD Standard Passport / PP Size
-  if (
-    /^(?:pp|পিপি)$/i.test(lower) ||
-    /(?:\bpp\s*size\b|\bpp\b(?=\s*(?:করে|করো|কর|দাও|দিন|বান|সাইজ|photo|pic|image|chobi|kore|koro|daw|dao|size))|passport\s*(?:size|photo|pic|image)?|পাসপোর্ট\s*(?:সাইজ|ছবি|ফটো)?|পিপি\s*(?:সাইজ|ছবি|ফটো)?)/i.test(
+  // IMPORTANT: Never match bare "passport" / "পাসপোর্ট" alone (e.g. "Roni sikder er passport dau to", "Amar document passport cheyechi")
+  // because users store & retrieve their actual Passport document in the Document Vault!
+  const hasExplicitResizeCue =
+    /(?:size|সাইজ|resize|রিসাইজ|crop|ক্রপ|করে\s*(?:দাও|দিন|দে|দেন)|kore\s*(?:da[ow]|de|den)|বানা(?:ও|য়ে|ইয়ে)|bana[ow]|baniye|বানিয়ে)/i.test(
       lower
-    )
+    );
+  const looksLikeDocumentRetrieval =
+    /(?:document|ডকুমেন্ট|ফাইল|file|copy|কপি|খুঁজে|দেখাও|দাও\s*তো|dau\s*to|dao\s*to|চেয়েছি|cheyechi|চাইছি|chaic|chaichi|chai\s*roni|এর\s*পাসপোর্ট|er\s*passport|pdf|পিডিএফ|save|সেভ|রাখো)/i.test(
+      lower
+    ) && !/(?:size|সাইজ|resize|রিসাইজ|\bpp\b|পিপি)/i.test(lower);
+
+  if (
+    !looksLikeDocumentRetrieval &&
+    (/^(?:pp|পিপি)$/i.test(lower) ||
+      /(?:\bpp\s*size\b|\bpp\b(?=\s*(?:করে|করো|কর|দাও|দিন|বান|সাইজ|photo|pic|image|chobi|kore|koro|daw|dao|size))|passpor[td]\s*size|পাসপোর্ট\s*সাইজ|পিপি\s*(?:সাইজ|ছবি|ফটো)?)/i.test(
+        lower
+      ) ||
+      (hasExplicitResizeCue && /(?:passpor[td]|পাসপোর্ট)\s*(?:photo|pic|image|ছবি|ফটো)?/i.test(lower)))
   ) {
-    // Avoid false positive if user just says "passport er pdf daw" without size/resize context
-    const isJustDocQuery =
-      /(?:pdf|পিডিএফ|খুঁজে|দেখাও|পাঠাও|save|সেভ|রাখো)/i.test(lower) &&
-      !/(?:size|সাইজ|resize|রিসাইজ|\bpp\b|পিপি|বানা|করে\s*দাও|করে\s*দিন|kore\s*da[ow])/i.test(lower);
-    if (!isJustDocQuery) {
-      const p = IMAGE_RESIZE_PRESETS.pp_bd;
-      return {
-        presetId: p.id,
-        widthPx: p.widthPx,
-        heightPx: p.heightPx,
-        dpi: p.dpi,
-        maxKb: maxKb ?? p.defaultMaxKb,
-        fit: explicitFit || p.defaultFit,
-        format,
-        label: p.labelBn
-      };
-    }
+    const p = IMAGE_RESIZE_PRESETS.pp_bd;
+    return {
+      presetId: p.id,
+      widthPx: p.widthPx,
+      heightPx: p.heightPx,
+      dpi: p.dpi,
+      maxKb: maxKb ?? p.defaultMaxKb,
+      fit: explicitFit || p.defaultFit,
+      format,
+      label: p.labelBn
+    };
   }
 
-  // Stamp Size
-  if (/(?:stamp\s*(?:size|photo|pic)?|স্ট্যাম্প\s*(?:সাইজ|ছবি|ফটো)?)/i.test(lower)) {
+  // Stamp Size (require size/photo/resize cue so "stamp paper" document queries don't misfire)
+  if (
+    /(?:stamp\s*(?:size|photo|pic)|স্ট্যাম্প\s*(?:সাইজ|ছবি|ফটো))/i.test(lower) ||
+    (hasExplicitResizeCue && /(?:stamp|স্ট্যাম্প)/i.test(lower))
+  ) {
     const p = IMAGE_RESIZE_PRESETS.stamp;
     return {
       presetId: p.id,
@@ -368,8 +378,11 @@ export function detectImageResizeIntent(rawText: string): ParsedImageResizeInten
     };
   }
 
-  // Signature
-  if (/(?:signature\s*(?:size|resize)?|সিগনেচার\s*(?:সাইজ|রিসাইজ)?|স্বাক্ষর\s*(?:সাইজ|রিসাইজ)?)/i.test(lower)) {
+  // Signature (require size/resize cue so retrieving a saved signature doc doesn't misfire)
+  if (
+    /(?:signature\s*(?:size|resize)|সিগনেচার\s*(?:সাইজ|রিসাইজ)|স্বাক্ষর\s*(?:সাইজ|রিসাইজ))/i.test(lower) ||
+    (hasExplicitResizeCue && /(?:signature|সিগনেচার|স্বাক্ষর)/i.test(lower))
+  ) {
     const p = IMAGE_RESIZE_PRESETS.signature;
     return {
       presetId: p.id,
