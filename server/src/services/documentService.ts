@@ -1013,7 +1013,7 @@ export async function findMatchingDocumentWithVersion(
         `${docTitle} ${doc.category || ''}`
       );
     if (userAskedForPassportDoc && docLooksLikePassportSizePhoto) {
-      score -= 120;
+      continue;
     }
 
     if (score >= 35) {
