@@ -3,6 +3,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { matchRelativeDuration, parseBengaliTime, parseRelativeDate, transcribeAudioMessage } from '../services/aiWhatsAppService';
 import { synthesizeBanglaFemaleVoice } from '../services/voiceReplyService';
 import { detectDocumentExportIntent } from '../services/textToPdfService';
+import { findMatchingDocumentWithVersion } from '../services/documentService';
 import { handleMedicineInquiry } from './whatsappController';
 import { 
   parseExpenseInput, 
@@ -247,7 +248,7 @@ export const parseCommand = async (req: Request, res: Response) => {
     const isWakeup = isSehri || /ঘুম|ঘুমের|ঘুমিয়ে|ঘুমাবো|ঘুমাব|ঘুমাচ্ছি|nap|dip\s*nap|deep\s*nap|rest|বিশ্রাম|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|তুলে|ডেকে|ডাকা|ডেকে দিও|ডেকে দাও|তুলে দিও|তুলে দাও|ঘুম ভাঙা|ঘুম ভাঙ্গানি/i.test(command);
     const isNote = /(?:নোট\s*(?:করে|করো|রাখো|কর|লিখে|তুল)|note|লিখে\s*রাখো|টুকে\s*রাখো|মনে\s*রেখো)/i.test(command);
     const isExplicitReminder = /(?:রিমাইন্ডার|reminder|অ্যালার্ম|alarm|মনে\s*করিয়ে|mone\s*koriye|deke\s*dio|ডেকে\s*দিও)/i.test(command);
-    const isDoc = /(?:ডকুমেন্ট|প্রেসক্রিপশন|প্রেস্ক্রিপশন|সার্টিফিকেট|রিপোর্ট|ভল্ট|document|prescription|vault)/i.test(command);
+    const isDoc = /(?:ডকুমেন্ট|ডকুমেন্টস|প্রেসক্রিপশন|প্রেস্ক্রিপশন|সার্টিফিকেট|রিপোর্ট|ভল্ট|ফাইল|পাসপোর্ট|এনআইডি|লাইসেন্স|রশিদ|কাগজপত্র|document|documents|prescription|vault|passport|nid|certificate|license|report)/i.test(command) || /\b(?:file|files|doc|docs)\b/i.test(command);
     const isDelete = /(?:ডিলিট|মুছে|delete|remove|ফেলে|ক্লিয়ার|বাতিল|ক্যান্সেল)/i.test(command);
     if (isDelete) {
       if (isDoc) {
@@ -362,6 +363,77 @@ export const parseCommand = async (req: Request, res: Response) => {
         content: cleanContent || command
       };
     } else if (isDoc && !isExplicitReminder) {
+      if (userId) {
+        const isListAllDocs =
+          /(?:সব|সকল|কি\s*কি|কী\s*কী|লিস্ট|গুলো|গুলা|all|list)\s*(?:ফাইল|ডকুমেন্ট|ডকুমেন্টস|কাগজপত্র|file|files|doc|docs|document|documents)?/i.test(command) &&
+          !/(?:পাসপোর্ট|এনআইডি|প্রেসক্রিপশন|সার্টিফিকেট|লাইসেন্স|passport|nid|prescription|certificate|license)/i.test(command);
+
+        if (isListAllDocs) {
+          const allDocs = await UserDocument.find({ userId })
+            .select('_id title category fileName mimeType createdAt')
+            .sort({ createdAt: -1 })
+            .limit(15)
+            .lean();
+          return res.json({
+            success: true,
+            data: {
+              intent: 'document_results',
+              title: '📁 আপনার সংরক্ষিত ডকুমেন্টসমূহ',
+              content:
+                allDocs.length > 0
+                  ? `আপনার মেমোরিতে মোট ${allDocs.length}টি ডকুমেন্ট পাওয়া গেছে:`
+                  : 'আপনার ডকুমেন্ট ভল্টে এখনো কোনো ফাইল সেভ করা নেই।',
+              documents: allDocs
+            }
+          });
+        }
+
+        const docMatch = await findMatchingDocumentWithVersion(String(userId), command);
+        const foundList = docMatch.doc
+          ? [docMatch.doc, ...(docMatch.allMatchingDocs || []).filter((d: any) => String(d._id) !== String((docMatch.doc as any)._id))].slice(0, 8)
+          : (docMatch.relatedDocs || []).slice(0, 8);
+
+        if (foundList.length > 0) {
+          const compactDocs = foundList.map((d: any) => ({
+            _id: String(d._id),
+            title: d.title,
+            category: d.category,
+            fileName: d.fileName,
+            mimeType: d.mimeType,
+            createdAt: d.createdAt
+          }));
+          return res.json({
+            success: true,
+            data: {
+              intent: 'document_results',
+              title: docMatch.doc ? '📁 খুঁজে পাওয়া ডকুমেন্ট' : '📁 সম্পর্কিত ডকুমেন্টসমূহ',
+              content: docMatch.doc
+                ? `আপনার "${docMatch.doc.title}" ডকুমেন্টটি পাওয়া গেছে!`
+                : `সরাসরি মিল পাওয়া যায়নি, তবে নিচের সম্পর্কিত ডকুমেন্টগুলো পাওয়া গেছে:`,
+              documents: compactDocs
+            }
+          });
+        }
+
+        // If nothing matched specifically, still show user's recent documents if they have any
+        const recentDocs = await UserDocument.find({ userId })
+          .select('_id title category fileName mimeType createdAt')
+          .sort({ createdAt: -1 })
+          .limit(8)
+          .lean();
+        if (recentDocs.length > 0) {
+          return res.json({
+            success: true,
+            data: {
+              intent: 'document_results',
+              title: '📁 আপনার সংরক্ষিত ডকুমেন্টসমূহ',
+              content: 'আপনার উল্লেখিত নামে সরাসরি কিছু পাওয়া যায়নি। নিচে আপনার সাম্প্রতিক ডকুমেন্টগুলো দেখানো হলো:',
+              documents: recentDocs
+            }
+          });
+        }
+      }
+
       intent = "document_vault";
       parsedData = {
         title: "ডকুমেন্ট ভল্ট",

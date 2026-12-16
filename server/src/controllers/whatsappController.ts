@@ -3719,9 +3719,12 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         // (Document conversion & export already handled cleanly in STEP 0D-0 above)
 
-        // STEP 0D-3: Document List Query
-        const isDocListQuery = /^(?:\/docs|\/files|ফাইলগুলো|ডকুমেন্টগুলো|সব\s*ফাইল|লিস্ট\s*ফাইল)\b/i.test(cleanText) ||
-          /(?:আমার|amr|amar)?\s*(?:কি\s*কি|কোন\s*কোন|সব|সকল|list)?\s*(?:ফাইল|ডকুমেন্ট|কাগজ|প্রেসক্রিপশন|রিপোর্ট|file|doc|document)\s*(?:আছে|দেখাও|দেখান|লিস্ট|list|সব\s*দেখাও)/i.test(cleanText);
+        // STEP 0D-3: Document List Query (works for both typed Banglish/English AND Bengali voice transcripts — no ASCII \b after Bengali!)
+        const isDocListQuery =
+          /^(?:\/docs|\/files)\b/i.test(cleanText) ||
+          /^(?:আমার|amr|amar)?\s*(?:সব|সকল|all|list)?\s*(?:ফাইলগুলো|ফাইলগুলা|ডকুমেন্টগুলো|ডকুমেন্টগুলা|সব\s*ফাইল|সব\s*ডকুমেন্ট|লিস্ট\s*ফাইল|ডকুমেন্ট\s*লিস্ট)(?:\s+(?:দেখাও|দেখান|দাও|দিন|বলো|আছে))?[!.\s?।]*$/i.test(cleanText) ||
+          /(?:আমার|amr|amar)?\s*(?:কি\s*কি|কী\s*কী|কোন\s*কোন|সব|সকল|list)\s*(?:ফাইল|ডকুমেন্ট|ডকুমেন্টস|কাগজ|কাগজপত্র|প্রেসক্রিপশন|রিপোর্ট|file|files|doc|docs|document|documents)\s*(?:গুলো|গুলা)?\s*(?:আছে|দেখাও|দেখান|দাও|দিন|বলো|লিস্ট|list|সব\s*দেখাও)?/i.test(cleanText) ||
+          /(?:আমার|amr|amar)\s*(?:ফাইল|ডকুমেন্ট|ডকুমেন্টস|কাগজপত্র|file|files|document|documents)(?:গুলো|গুলা)?\s*(?:দেখাও|দেখান|দাও|দিন|লিস্ট|list|দেখতে\s*চাই)/i.test(cleanText);
 
         if (isDocListQuery) {
           const docs = await UserDocument.find({ userId: user._id })
@@ -3729,21 +3732,31 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             .sort({ createdAt: -1 })
             .lean();
           const listMsg = formatDocumentListMessage(docs as any);
+          if (docs.length > 0) {
+            userDocSelectPendingState.set(fromNumber, {
+              docs: docs.slice(0, 15).map((d: any) => ({ id: String(d._id), title: d.title })),
+              expiresAt: Date.now() + 10 * 60 * 1000
+            });
+          }
           await sendMetaWhatsAppMessage(fromNumber, listMsg);
           return;
         }
 
         // STEP 0D-4: Document Retrieval & Item Lifespan Tracking ("আমার প্রেসক্রিপশন দাও", "Tishu box ta kobe save kora hoyechilo", "সিলিন্ডার কয়দিন চলছে")
+        // Note: Avoid \b after Bengali Unicode characters because JS \b only recognizes ASCII [A-Za-z0-9_]!
         const isTrackingOrDateQuery =
-          /(?:কবে|কবেকার|কত\s*দিন|কয়\s*দিন|কদ্দিন|তারিখ|তারিখে|দিন\s*হলো|দিন\s*গেছে|চলছে|চলতেছে|কিনেছি|কিনেছিলাম|এনেছি|এনেছিলাম|নিয়েছি|নিয়েছিলাম|সেভ\s*(?:করেছি|করেছিলাম|করছি|করা|হয়েছিল|হয়েছে)|আপলোড\s*(?:করেছি|করেছিলাম|করছি|করা|হয়েছিল|হয়েছে)|রাখলাম|রেখেছি|kobe|kobekar|koto\s*din|koy\s*din|koddin|tarikh|tarikhe|din\s*holo|din\s*geche|cholche|choltese|kinesi|kinesilam|enechi|enesilam|niesi|niesilam|save\s*(?:koresi|koresilam|korsi|kora|hoyechilo|hoyeche)|upload\s*(?:koresi|koresilam|korsi|kora|hoyechilo|hoyeche)|rekhechi|rakhlam|when\s*(?:was|did)|how\s*(?:many\s*days|long))\b/i.test(cleanText);
+          /(?:কবে|কবেকার|কত\s*দিন|কয়\s*দিন|কদ্দিন|তারিখ|তারিখে|দিন\s*হলো|দিন\s*গেছে|চলছে|চলতেছে|কিনেছি|কিনেছিলাম|এনেছি|এনেছিলাম|নিয়েছি|নিয়েছিলাম|সেভ\s*(?:করেছি|করেছিলাম|করছি|করা|হয়েছিল|হয়েছে)|আপলোড\s*(?:করেছি|করেছিলাম|করছি|করা|হয়েছিল|হয়েছে)|রাখলাম|রেখেছি)/i.test(cleanText) ||
+          /\b(?:kobe|kobekar|koto\s*din|koy\s*din|koddin|tarikh|tarikhe|din\s*holo|din\s*geche|cholche|choltese|kinesi|kinesilam|enechi|enesilam|niesi|niesilam|save\s*(?:koresi|koresilam|korsi|kora|hoyechilo|hoyeche)|upload\s*(?:koresi|koresilam|korsi|kora|hoyechilo|hoyeche)|rekhechi|rakhlam|when\s*(?:was|did)|how\s*(?:many\s*days|long))\b/i.test(cleanText);
 
         const hasFetchIntent =
-          /(?:দাও|দিবেন|দিস|দেন|পাঠাও|পাঠান|দেখাও|দেখান|চাই|খুঁজো|খুঁজে\s*দাও|কোথায়|আছে\s*কিনা|ছবি|ফাইল|কাগজ|ডকুমেন্ট|রশিদ|প্রেসক্রিপশন|রিপোর্ট|রিসিপ্ট|dao|daw|dau|dis|diben|den|pathao|pathan|pathaba|dehao|dekhaw|dekhan|chai|cay|khojo|khujo|khuje\s*dao|kothay|ase|ache|pic|image|photo|chobi|file|doc|document|prescription|report)\b/i.test(cleanText) ||
+          /(?:দাও|দিবেন|দিবে|দিস|দেন|দিন|পাঠাও|পাঠান|পাঠিয়ে\s*দাও|পাঠিয়ে\s*দাও|দেখাও|দেখান|দেখতে\s*চাই|চাই|চাচ্ছি|লাগবে|দরকার|খুঁজো|খুঁজে\s*দাও|খুঁজে\s*দিন|কোথায়|কোথায়|আছে\s*কিনা|ছবি|ফাইল|কাগজ|ডকুমেন্ট|রশিদ|প্রেসক্রিপশন|প্রেস্ক্রিপশন|রিপোর্ট|রিসিপ্ট|পাসপোর্ট|এনআইডি|সার্টিফিকেট|লাইসেন্স)/i.test(cleanText) ||
+          /\b(?:dao|daw|dau|dis|diben|den|pathao|pathan|pathaba|dehao|dekhaw|dekhan|chai|cay|khojo|khujo|khuje\s*dao|kothay|ase|ache|pic|image|photo|chobi|file|doc|document|prescription|report|passport|nid|certificate|license|show|send|give|find|get)\b/i.test(cleanText) ||
           /(?:ফাইল|ডকুমেন্ট|কাগজ|রশিদ|রিসিপ্ট|প্রেসক্রিপশন|ছবি|file|doc|document|prescription|report)\s*(?:টা|টি|ta|ti)?\s*lagbe/i.test(cleanText);
 
         const isShortQuery = cleanText.split(/\s+/).length <= 4;
         const hasExplicitDocWord =
-          /(?:ছবি|ফাইল|কাগজ|ডকুমেন্ট|রশিদ|প্রেসক্রিপশন|প্রেস্ক্রিপশন|রিপোর্ট|রিসিপ্ট|ভল্ট|এনআইডি|সার্টিফিকেট|পাসপোর্ট|টিকিট|টোকেন|চাবি|লোগো|pic|image|photo|chobi|file|doc|document|prescription|report|receipt|vault|nid|certificate|passport|ticket|token|key|logo)\b/i.test(cleanText);
+          /(?:ছবি|ফাইল|কাগজ|কাগজপত্র|ডকুমেন্ট|ডকুমেন্টস|রশিদ|প্রেসক্রিপশন|প্রেস্ক্রিপশন|রিপোর্ট|রিসিপ্ট|ভল্ট|এনআইডি|সার্টিফিকেট|পাসপোর্ট|লাইসেন্স|টিকিট|টোকেন|চাবি|লোগো|কার্ড)/i.test(cleanText) ||
+          /\b(?:pic|image|photo|chobi|file|files|doc|docs|document|documents|prescription|report|receipt|vault|nid|certificate|passport|license|ticket|token|key|logo|card)\b/i.test(cleanText);
 
         const isReminderOrTaskIntent =
           /(?:mone\s*(?:korai|koriye|koraia|rekho|rakho|rakhba)\s*(?:diow|diyo|dio|diba|dao|den|diben|koro)?|মনে\s*(?:করাই|করিয়ে|রেখো|রাখবেন)\s*(?:দিও|দাও|দিন|করো)?|reminder|রিমাইন্ডার|alarm|অ্যালার্ম|alert|call\s*(?:deya|dite|kora|korba|dio|diow|korte)|কল\s*(?:দেওয়া|দিতে|করতে|দিও)|phone\s*(?:deya|dite)|ফোন\s*(?:দেওয়া|দিতে)|(?:আজ|কাল|আগামীকাল|পরশু|aj|ajke|kal|kalke|agami|poroshu)\s*(?:সকাল|দুপুর|বিকাল|সন্ধ্যা|রাত|ভোর|sokal|dupur|bikal|rat|vhor)?\s*\d{1,2}(?::\d{2})?\s*(?:টায়|টা|ta|tar|am|pm|somoi|somoy)|(?:\b|^)(?:সকাল|দুপুর|বিকাল|রাত|ভোর|sokal|dupur|bikal|rat|vhor)\s*\d{1,2}(?::\d{2})?\s*(?:টায়|টা|ta|tar|am|pm|somoi|somoy)|(?:করতে|যেতে|দিতে|বলা|পাঠাতে)\s*(?:হবে|লাগবে)|(?:korte|jete|dite|deya|pathate)\s*(?:hobe|lagbe))/i.test(cleanText);

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { X, Mic, MessageSquare, Calendar, Clock, BellRing, Edit, Loader2, Trash2, Send, MicOff, Volume2, VolumeX, Download, FileText } from 'lucide-react';
+import { X, Mic, MessageSquare, Calendar, Clock, BellRing, Edit, Loader2, Trash2, Send, MicOff, Volume2, VolumeX, Download, FileText, Eye, FolderOpen } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { requestMicrophoneStream, createSafeMediaRecorder, blobToBase64 } from '../utils/voiceRecorder';
 
@@ -437,7 +437,7 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
   const handleSetReminder = async () => {
     if (!parsedData) return;
 
-    if (parsedData.intent === 'medicine_inquiry' || parsedData.intent === 'document_export') {
+    if (parsedData.intent === 'medicine_inquiry' || parsedData.intent === 'document_export' || parsedData.intent === 'document_results') {
       onClose();
       return;
     }
@@ -716,7 +716,65 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
               </div>
             )}
 
-            {parsedData && parsedData.intent !== 'create_note' && parsedData.intent !== 'medicine_inquiry' && parsedData.intent !== 'document_export' && (
+            {parsedData?.intent === 'document_results' && (
+              <div className="space-y-2 pt-1">
+                {Array.isArray(parsedData.documents) && parsedData.documents.length > 0 ? (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {parsedData.documents.map((doc: any) => {
+                      const token = localStorage.getItem('token') || '';
+                      const apiBase = import.meta.env.VITE_API_URL || '/api';
+                      const viewUrl = `${apiBase}/documents/${doc._id}/view?token=${encodeURIComponent(token)}`;
+                      const downloadUrl = `${apiBase}/documents/${doc._id}/download?token=${encodeURIComponent(token)}`;
+                      return (
+                        <div
+                          key={doc._id}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-emerald-50/70 border border-emerald-100"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-slate-800 truncate">{doc.title}</p>
+                            <p className="text-[10px] text-slate-500 truncate">
+                              {doc.category || 'ডকুমেন্ট'} • {doc.createdAt ? new Date(doc.createdAt).toLocaleDateString('bn-BD') : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <a
+                              href={viewUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-[#0A7756] text-[11px] font-bold border border-emerald-200 transition"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>দেখুন</span>
+                            </a>
+                            <a
+                              href={downloadUrl}
+                              download
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0A7756] hover:bg-emerald-700 text-white text-[11px] font-bold transition"
+                            >
+                              <Download className="w-3 h-3" />
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.location.href = '/app/documents';
+                      onClose();
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#0A7756] font-bold text-xs border border-emerald-200 transition cursor-pointer"
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                    <span>ডকুমেন্ট ভল্ট খুলুন</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {parsedData && parsedData.intent !== 'create_note' && parsedData.intent !== 'medicine_inquiry' && parsedData.intent !== 'document_export' && parsedData.intent !== 'document_results' && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                   <div className="flex items-center text-slate-600 font-medium text-xs">
@@ -748,7 +806,7 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
             onClick={handleSetReminder}
             className="w-full max-w-md bg-gradient-to-r from-emerald-600 to-teal-700 text-white font-bold text-sm py-3.5 rounded-full flex items-center justify-center shadow-lg shadow-emerald-500/30 hover:scale-[1.02] active:scale-95 transition-transform animate-in fade-in zoom-in duration-500 cursor-pointer"
           >
-            {parsedData?.intent === 'medicine_inquiry' || parsedData?.intent === 'document_export' ? (
+            {parsedData?.intent === 'medicine_inquiry' || parsedData?.intent === 'document_export' || parsedData?.intent === 'document_results' ? (
               <>
                 <X className="w-4 h-4 mr-2" />
                 ঠিক আছে, বন্ধ করুন
