@@ -1425,22 +1425,25 @@ export const analyzeMessage = async (whatsappNumber: string, userMessage: string
           model: modelName,
           systemInstruction: fullSystemInstruction,
           generationConfig: {
-            maxOutputTokens: 1024,
-            temperature: 0.1
+            maxOutputTokens: 2048,
+            temperature: 0.1,
+            responseMimeType: 'application/json'
           }
         });
         const trimmedHistory = history.length > 4 ? history.slice(-4) : history;
         const chat = model.startChat({ history: trimmedHistory });
         const timeoutPromise = new Promise((_, reject) => 
-          setTimeout(() => reject(new Error(`Timeout waiting for ${modelName}`)), 10000)
+          setTimeout(() => reject(new Error(`Timeout waiting for ${modelName}`)), 15000)
         );
         const result: any = await Promise.race([
           chat.sendMessage(userMessage),
           timeoutPromise
         ]);
         const responseText = result.response.text().trim();
-        const cleanJson = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
-        parsedResponse = JSON.parse(cleanJson);
+        const cleanJson = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();
+        const jsonMatch = cleanJson.match(/\{[\s\S]*\}/);
+        parsedResponse = JSON.parse(jsonMatch ? jsonMatch[0] : cleanJson);
+        console.log(`[Gemini] analyzeMessage succeeded (${modelName}) -> action: ${parsedResponse?.action}`);
 
         history.push({ role: 'user', parts: [{ text: userMessage }] });
         history.push({ role: 'model', parts: [{ text: cleanJson }] });
@@ -2003,6 +2006,69 @@ export const analyzeMessage = async (whatsappNumber: string, userMessage: string
           ? `🎉 ${recipientPhone || ''} নম্বরে ${displayName}-র জন্য ${occasionBangla} উইশ কার্ড সফলভাবে পাঠিয়ে দেওয়া হচ্ছে!`
           : `🎉 ঠিক আছে! ${dateStr} সময় ${formattedDisplayTime}-এ ${recipientPhone || ''} নম্বরে ${displayName}-র জন্য ${occasionBangla} উইশ কার্ড স্বয়ংক্রিয়ভাবে পাঠিয়ে দেওয়া হবে।`
       };
+    }
+
+    // 2.9 Compound Multi-Task Detection in Fallback (e.g. Reminder + Send Message in one message)
+    const compoundParts = text
+      .split(/(?:[.।]\s+|\s+(?:r|ar|aar|ebong|and|আর|এবং|তারপর)\s+(?=[a-zA-Z\u0980-\u09FF]+\s*(?:-?কে|-?k|-?ke|-?re|-?রে)\s+(?:message|msg|massage|sms|text|মেসেজ|বার্তা)))/i)
+      .map((p) => p.trim())
+      .filter((p) => p.length >= 4);
+
+    if (compoundParts.length >= 2) {
+      const multiActions: any[] = [];
+      for (const part of compoundParts.slice(0, 5)) {
+        const partEn = part.replace(/[০-৯]/g, (m) => bnToEn[m] || m);
+        const partDirect = parseDirectMessageCommand(part);
+        if (partDirect.isDirectMessage && (partDirect.isBroadcastAll || partDirect.recipientNames.length > 0)) {
+          const rNames = partDirect.isBroadcastAll ? ['সবাই'] : partDirect.recipientNames;
+          const nowTime = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Dhaka', hour12: false, hour: '2-digit', minute: '2-digit' });
+          const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+          multiActions.push({
+            action: 'create_reminder',
+            data: {
+              title: partDirect.isBroadcastAll ? 'সবাইকে মেসেজ পাঠানো' : `মেসেজ পাঠানো (${rNames.join(', ')})`,
+              date: todayStr,
+              time: nowTime,
+              recipientName: rNames[0],
+              recipientNames: rNames,
+              broadcastAll: partDirect.isBroadcastAll,
+              customMessage: partDirect.messageText,
+              sendNow: true,
+              category: 'General'
+            },
+            replyText: `✅ ${rNames.join(', ')}-কে বার্তাটি পাঠিয়ে দেওয়া হচ্ছে...`
+          });
+        } else if (
+          /(?:রিমাইন্ডার|মনে|reminder|মিটিং|কাল|আজ|mone|korai|koriye|diow|diyo|dio|hobe|sonibar|robibar|sombar|mongolbar|budhbar|shukrobar|শনিবার|রবিবার|সোমবার|মঙ্গলবার|বুধবার|বৃহস্পতিবার|শুক্রবার)/i.test(part)
+        ) {
+          const pTime = parseBengaliTime(partEn);
+          const pDateObj = parseRelativeDate(partEn, pTime);
+          const pDateStr = pDateObj.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+          const cleanPartTitle = part
+            .replace(/(?:agami|agamir|samne|samner|asonno|next|porer|পরের|সামনের|সামনে|আগামী|আসন্ন)?\s*(?:রবিবার|রবিবারে|রবি\s*বার|robibar|robi\s*bar|sunday|সোমবার|সোমবারে|সোম\s*বার|sombar|monday|মঙ্গলবার|মঙ্গলবারে|mongolbar|tuesday|বুধবার|বুধবারে|budhbar|wednesday|বৃহস্পতিবার|বৃহস্পতিবারে|brihospotibar|thursday|শুক্রবার|শুক্রবারে|shukrobar|sukrobar|friday|শনিবার|শনিবারে|shonibar|sonibar|saturday)/gi, ' ')
+            .replace(/(?:কাল|আগামীকাল|আজ|সকাল|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত|\b(?:kal|kaal|kalke|agamikal|aj|ajke|porshu|sokal|shokal|dupur|bikal|rat)\b|[০-৯0-9]{1,2}(?::[০-৯0-9]{2})?\s*(?:টা|টায়|টায়|tai|ta|am|pm|AM|PM)?)/gi, ' ')
+            .replace(/(?:রিমাইন্ডার\s*(?:সেট\s*করো|দাও|রাখো)?|মনে\s*(?:করিয়ে|করাই|করে)?\s*(?:দিও|দাও|দিন|করো)?|reminder|\b(?:mone\s*(?:korai|koriye|kore)?\s*(?:diow|diyo|dio|diba|dao|koro)?|akta|ekta|diow|diyo|dio|diba|dao)\b)/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          multiActions.push({
+            action: 'create_reminder',
+            data: {
+              title: cleanPartTitle.length >= 2 ? cleanPartTitle : part,
+              date: pDateStr,
+              time: pTime,
+              category: 'General'
+            },
+            replyText: `⏰ "${cleanPartTitle || part}" রিমাইন্ডারটি (${pDateStr}, ${formatTime12Hour(pTime)}) সেট করা হয়েছে!`
+          });
+        }
+      }
+
+      if (multiActions.length >= 2) {
+        return {
+          action: 'multi_action',
+          actions: multiActions
+        };
+      }
     }
 
     // 3. Reminder Creation or Scheduled Message Detection
