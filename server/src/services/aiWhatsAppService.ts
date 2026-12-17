@@ -1306,7 +1306,7 @@ Only return the JSON. No markdown formatting like \`\`\`json.
 
 // In-memory cache for dynamic AI training rules (2-minute TTL to prevent DB hits on every message)
 let cachedRulesPrompt: { prompt: string; expiresAt: number } | null = null;
-let activeFastModel = 'gemini-2.5-flash';
+let activeFastModel = 'gemini-3.5-flash-lite';
 
 export const invalidateRulesCache = () => {
   cachedRulesPrompt = null;
@@ -1402,11 +1402,11 @@ export const analyzeMessage = async (whatsappNumber: string, userMessage: string
 
     const fullSystemInstruction = `${SYSTEM_INSTRUCTION}\n${liveClockPrompt}\n${dynamicRulesPrompt}\n${honorificPrompt}`;
 
-    // Candidate models: Valid active Gemini Flash models first
+    // Candidate models: Verified active live Gemini 3.5 / 3 models
     const baseCandidateModels = [
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash'
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3-flash-preview'
     ];
     const candidateModels = [
       activeFastModel,
@@ -1771,8 +1771,8 @@ export const analyzeMessage = async (whatsappNumber: string, userMessage: string
 
     // 4. Modify / Reschedule / Edit Reminder Detection
     const hasModifyVerb = /(?:পরিবর্তন|আপডেট|এডিট|বদল|বদলাও|চেঞ্জ|change|edit|update|modify|reschedule|পিছিয়ে|এগিয়ে)/i.test(text);
-    const hasIndexMention = /(\d+|[০-৯]+)\s*(?:number|nmbr|numbr|mnbr|nbr|no|নম্বর|নাম্বার|নং)?\s*(?:ta|ti|টা|টি|tar|টার)?/i.test(enText) ||
-      /(?:protom|first|প্রথম|last|shesh|শেষ|লাস্ট)(?:\s*(?:ta|ti|er\s*ta|এর\s*টা|টা|টি|tar|টার))?/i.test(text);
+    const hasIndexMention = /(\d+|[০-৯]+)\s*(?:number|nmbr|numbr|mnbr|nbr|no|নম্বর|নাম্বার|নং)\b/i.test(enText) ||
+      /(?:protom|first|প্রথম|last|shesh|শেষ|লাস্ট)\s*(?:ta|ti|er\s*ta|এর\s*টা|টা|টি|tar|টার)/i.test(text);
     const hasExplicitReminderWord = text.includes('রিমাইন্ডার') || text.toLowerCase().includes('reminder');
     const hasTimeInText = /(\d{1,2}|[০-৯]{1,2})(?::(\d{2}|[০-৯]{2}))?\s*(?:টা|টায়|টায়|am|pm|AM|PM)/i.test(text) || /(?:minute|ghonta|hour|মিনিট|ঘণ্টা)/i.test(text);
 
@@ -2201,10 +2201,9 @@ export const transcribeAudioMessage = async (audioBuffer: Buffer, mimeType: stri
     const genAI = new GoogleGenerativeAI(apiKey);
     const candidateModels = [
       activeFastModel,
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
-      'gemini-1.5-flash'
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3-flash-preview'
     ];
 
     let cleanMime = (mimeType || 'audio/ogg').split(';')[0].trim().toLowerCase();
@@ -2281,10 +2280,9 @@ export const analyzeAudioMessage = async (whatsappNumber: string, audioBuffer: B
     const genAI = new GoogleGenerativeAI(apiKey);
     const candidateModels = [
       activeFastModel,
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
-      'gemini-1.5-flash'
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3-flash-preview'
     ];
 
     let cleanMime = (mimeType || 'audio/ogg').split(';')[0].trim().toLowerCase();

@@ -182,7 +182,7 @@ Return RAW JSON ONLY (no markdown fences):
 }`;
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const candidateModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview'];
 
     for (const modelName of candidateModels) {
       try {
@@ -1095,7 +1095,7 @@ export const generateWish = async (req: Request, res: Response) => {
       try {
         const genAI = new GoogleGenerativeAI(apiKey);
         const model = genAI.getGenerativeModel({
-          model: 'gemini-2.5-flash',
+          model: 'gemini-3.5-flash-lite',
           generationConfig: { temperature: 0.3, maxOutputTokens: 500 }
         });
 
@@ -1163,7 +1163,7 @@ export const parseVoiceWish = async (req: Request, res: Response) => {
       try {
         const genAI = new GoogleGenerativeAI(apiKey);
         const model = genAI.getGenerativeModel({
-          model: 'gemini-2.5-flash',
+          model: 'gemini-3.5-flash-lite',
           generationConfig: {
             temperature: 0.3,
             maxOutputTokens: 600

@@ -6408,13 +6408,16 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               const sendNow = !!aiResponse.data.sendNow;
               const reminderDate = new Date(aiResponse.data.date || new Date());
               const detectedTextTime = parseBengaliTime(cleanText);
+              const isMultiActionTurn = actionsToExecute.length > 1;
               let reminderTime = aiResponse.data.time;
-              if (!reminderTime || (reminderTime === '10:00' && !cleanText.match(/\b(?:10|১০|দশ|dosh)\b/i))) {
-                reminderTime = detectedTextTime;
-              } else if (detectedTextTime && detectedTextTime !== '09:00' && detectedTextTime !== '10:00') {
-                reminderTime = detectedTextTime;
+              if (!isMultiActionTurn) {
+                if (!reminderTime || (reminderTime === '10:00' && !cleanText.match(/\b(?:10|১০|দশ|dosh)\b/i))) {
+                  reminderTime = detectedTextTime;
+                } else if (detectedTextTime && detectedTextTime !== '09:00' && detectedTextTime !== '10:00') {
+                  reminderTime = detectedTextTime;
+                }
               }
-              if (!reminderTime) reminderTime = '09:00';
+              if (!reminderTime) reminderTime = detectedTextTime || '09:00';
               let formattedTime = formatTime12Hour(reminderTime);
 
               // 1. Gather all target recipients (Multi-contact broadcast support)
