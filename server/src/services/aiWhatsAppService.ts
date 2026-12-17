@@ -606,9 +606,11 @@ export const extractWishRecipientName = (rawText: string): string | null => {
 export const cleanPersonName = (rawName: string): { name: string; relationship?: string } => {
   let name = (rawName || '').trim();
 
-  // Strip common command prefixes
+  // Strip common command prefixes and leading Bengali/Banglish conjunctions & possessives
+  // (e.g. "r bou" -> "bou", "ar ammu" -> "ammu", "amar bou k" -> "bou")
   name = name
     .replace(/^(?:save\s*contact|কন্ট্যাক্ট\s*সেভ|কন্ট্যাক্ট\s*অ্যাড|add\s*contact|সেভ\s*করো|সেভ\s*করে\s*রাখো|সেভ|save|add)\s*[:：\-]?\s*/gi, '')
+    .replace(/^(?:(?:r|ar|aar|ebong|and|also|then|tarpor|pore|amar|amr|my)\s+|(?:আর|এবং|ও|তারপর|পরে|আমার)\s+)+/gi, '')
     .trim();
 
   // Strip noise like 'ar number save koro', 'er phone number', 'er contact', mnbr, nmbr
@@ -619,10 +621,15 @@ export const cleanPersonName = (rawName: string): { name: string; relationship?:
     .replace(/\s+/g, ' ')
     .trim();
 
-  // If still ends with ar / er / র / এর (e.g. "Bou ar" -> "Bou", "বউয়ের" -> "বউ")
+  // Strip leading conjunctions again in case punctuation was removed above (e.g. ". r bou" -> "r bou" -> "bou")
   name = name
-    .replace(/\b(?:ar|er)$/i, '')
-    .replace(/(?:এর|র)$/, '')
+    .replace(/^(?:(?:r|ar|aar|ebong|and|also|then|tarpor|pore|amar|amr|my)\s+|(?:আর|এবং|ও|তারপর|পরে|আমার)\s+)+/gi, '')
+    .trim();
+
+  // If still ends with ar / er / k / ke / র / এর / কে (e.g. "Bou ar" -> "Bou", "Bou k" -> "Bou", "বউকে" -> "বউ")
+  name = name
+    .replace(/\b(?:ar|er|ke|k)$/i, '')
+    .replace(/(?:এর|র|কে)$/, '')
     .trim();
 
   // Capitalize first letter if English

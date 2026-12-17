@@ -6457,18 +6457,60 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   if (inTitle) namesToLookup.push(...inTitle.split(/[,&]|\s+(?:and|ar|আর|ও|এবং)\s+/i));
                 }
 
+                const relationAliases: string[][] = [
+                  ['bou', 'bow', 'wife', 'বউ', 'স্ত্রী', 'সহধর্মিণী'],
+                  ['ammu', 'amma', 'ma', 'maa', 'mom', 'mother', 'আম্মু', 'আম্মা', 'মা'],
+                  ['abbu', 'abba', 'baba', 'dad', 'father', 'আব্বু', 'আব্বা', 'বাবা'],
+                  ['bhai', 'vai', 'vaiya', 'bhaiya', 'brother', 'ভাই', 'ভাইয়া'],
+                  ['bon', 'apu', 'apa', 'sister', 'বোন', 'আপু', 'আপা'],
+                  ['boss', 'sir', 'বস', 'স্যার']
+                ];
+
                 for (const rawN of namesToLookup) {
                   const cleanedName = cleanPersonName(rawN).name;
                   if (!cleanedName || cleanedName.length < 2) continue;
 
-                  const matchedContact = await Contact.findOne({
+                  const escapedName = cleanedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                  let matchedContact = await Contact.findOne({
                     userId: user._id,
                     $or: [
-                      { name: { $regex: new RegExp(`^${cleanedName}$`, 'i') } },
-                      { nickname: { $regex: new RegExp(`^${cleanedName}$`, 'i') } },
-                      { name: { $regex: new RegExp(cleanedName, 'i') } }
+                      { name: { $regex: new RegExp(`^${escapedName}$`, 'i') } },
+                      { nickname: { $regex: new RegExp(`^${escapedName}$`, 'i') } },
+                      { name: { $regex: new RegExp(escapedName, 'i') } }
                     ]
                   });
+
+                  // Fallback 1: Relation aliases (e.g. "bou" <-> "বউ" <-> "wife" <-> "স্ত্রী")
+                  if (!matchedContact) {
+                    const lowerClean = cleanedName.toLowerCase();
+                    const aliasGroup = relationAliases.find((grp) => grp.includes(lowerClean));
+                    if (aliasGroup) {
+                      const aliasRegex = new RegExp(`^(?:${aliasGroup.join('|')})$`, 'i');
+                      matchedContact = await Contact.findOne({
+                        userId: user._id,
+                        $or: [
+                          { name: { $regex: aliasRegex } },
+                          { nickname: { $regex: aliasRegex } }
+                        ]
+                      });
+                    }
+                  }
+
+                  // Fallback 2: Multi-word token lookup (e.g., if a stray prefix still slipped in)
+                  if (!matchedContact && cleanedName.includes(' ')) {
+                    const tokens = cleanedName.split(/\s+/).filter((t) => t.length >= 2);
+                    for (const tok of tokens) {
+                      const escTok = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                      matchedContact = await Contact.findOne({
+                        userId: user._id,
+                        $or: [
+                          { name: { $regex: new RegExp(`^${escTok}$`, 'i') } },
+                          { nickname: { $regex: new RegExp(`^${escTok}$`, 'i') } }
+                        ]
+                      });
+                      if (matchedContact) break;
+                    }
+                  }
 
                   if (matchedContact && matchedContact.phone) {
                     const cleanP = matchedContact.phone.replace(/[\s\-\(\)]/g, '');
