@@ -1268,6 +1268,39 @@ OR for reminder:
   "replyText": "আপনার রিমাইন্ডার সেট করা হয়েছে!"
 }
 
+### MULTI-TASK / COMPOUND MESSAGES (CRITICAL):
+If the user's single message contains 2 or more distinct tasks/commands joined by ".", ",", "r", "ar", "আর", "এবং", "and", "tarpor" (for example: setting a reminder AND sending a WhatsApp message to someone, OR saving a note AND setting a reminder, OR two separate reminders):
+- NEVER ignore or drop ANY of the tasks!
+- Return action: "multi_action" with an "actions" array containing each individual action object (using the exact schemas defined above, up to 5 actions).
+- Strip leading conjunctions ("r", "ar", "আর", "এবং", "and") from recipientName, title, etc. (e.g. "r bou k message daw" -> recipientName: "Bou").
+
+Example Response for Multi-Task ("agami sonibar TAX file joma dite hobe sokal 11 tai mone korai diow. r bou k message daw ami dhaka bank a kaj kori"):
+{
+  "action": "multi_action",
+  "actions": [
+    {
+      "action": "create_reminder",
+      "data": {
+        "title": "TAX file জমা দেওয়া",
+        "date": "2026-12-19",
+        "time": "11:00",
+        "category": "General"
+      },
+      "replyText": "⏰ আগামী শনিবার সকাল ১১:০০ টায় \"TAX file জমা দেওয়া\"-এর রিমাইন্ডার সেট করা হয়েছে!"
+    },
+    {
+      "action": "create_reminder",
+      "data": {
+        "title": "মেসেজ পাঠানো (Bou)",
+        "recipientName": "Bou",
+        "customMessage": "ami dhaka bank a kaj kori",
+        "sendNow": true
+      },
+      "replyText": "Bou-কে বার্তাটি পাঠিয়ে দেওয়া হচ্ছে..."
+    }
+  ]
+}
+
 Only return the JSON. No markdown formatting like \`\`\`json.
 `;
 

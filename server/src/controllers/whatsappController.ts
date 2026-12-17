@@ -6007,7 +6007,16 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           aiResponse.replyText = `🎤 _"${voiceTranscribedText}"_\n\n${aiResponse.replyText}`;
         }
 
-        switch (aiResponse.action) {
+        const actionsToExecute: any[] =
+          aiResponse?.action === 'multi_action' && Array.isArray(aiResponse?.actions) && aiResponse.actions.length > 0
+            ? aiResponse.actions.slice(0, 5)
+            : [aiResponse];
+
+        for (const singleAiAction of actionsToExecute) {
+          aiResponse = singleAiAction;
+          if (!aiResponse || !aiResponse.action) continue;
+
+          switch (aiResponse.action) {
           case 'create_wish':
             if (aiResponse.data) {
               const wishData = aiResponse.data;
@@ -8548,6 +8557,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             await sendMetaWhatsAppMessage(fromNumber, isVagueReply ? defaultHelpMsg : replyMsg);
             break;
           }
+        }
         }
         });
       }
