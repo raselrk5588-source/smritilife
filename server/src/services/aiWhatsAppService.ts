@@ -1266,7 +1266,7 @@ Only return the JSON. No markdown formatting like \`\`\`json.
 
 // In-memory cache for dynamic AI training rules (2-minute TTL to prevent DB hits on every message)
 let cachedRulesPrompt: { prompt: string; expiresAt: number } | null = null;
-let activeFastModel = 'gemini-3.5-flash-lite';
+let activeFastModel = 'gemini-2.5-flash';
 
 export const invalidateRulesCache = () => {
   cachedRulesPrompt = null;
@@ -1275,158 +1275,13 @@ export const invalidateRulesCache = () => {
 export const analyzeMessage = async (whatsappNumber: string, userMessage: string, userHonorific?: string) => {
   try {
     const cleanMsg = (userMessage || '').trim();
-    const salutationPrefix = userHonorific ? ` ${userHonorific}` : '';
 
-    // FAST-PATH 1: Ultra-fast local replies for simple conversational greetings (<10ms response time)
-    const isPureGreeting = /^(?:hi|hello|hlw|hey|heyy|সালাম|হ্যালো|হাই|assalamu\s*alaikum|as[\-\s]*salamu\s*alaikum|slaam|salam|assalam|শুভ\s*সকাল|শুভ\s*রাত্রি|good\s*morning|good\s*night)[!.\s]*$/i.test(cleanMsg);
-    if (isPureGreeting) {
-      return {
-        action: 'general_reply',
-        replyText: `ওয়ালাইকুম আসসালাম${salutationPrefix}! আমি স্মৃতি লাইফ (Smriti Life), আপনার পার্সোনাল এআই অ্যাসিস্ট্যান্ট। 😊 আজ আপনাকে কীভাবে সাহায্য করতে পারি বলুন?`
-      };
+    // Explicit slash commands only (deterministic shortcuts); all natural language goes to Gemini first!
+    if (/^\/reminders?\b/i.test(cleanMsg)) {
+      return { action: 'list_reminders', data: { filter: 'all' } };
     }
-
-    const isPureHowAreYou = /^(?:কেমন\s*আছো|কেমন\s*আছেন|kemon\s*acho|kemon\s*asen|kemon\s*achen|how\s*are\s*you)[?!\s]*$/i.test(cleanMsg);
-    if (isPureHowAreYou) {
-      return {
-        action: 'general_reply',
-        replyText: `আলহামদুলিল্লাহ${salutationPrefix}, আমি বেশ ভালো আছি! আশা করি আপনিও ভালো আছেন। 😊 বলুন, কী মনে করিয়ে দিতে হবে বা কীভাবে সাহায্য করতে পারি?`
-      };
-    }
-
-    const isPureThanks = /^(?:ধন্যবাদ|ধন্যবাদ\s*আপনাকে|thanks|thank\s*you|thx|অনেক\s*ধন্যবাদ|tnx|shukriya|shukran)[!.\s]*$/i.test(cleanMsg);
-    if (isPureThanks) {
-      return {
-        action: 'general_reply',
-        replyText: `আপনাকেও অনেক অনেক ধন্যবাদ${salutationPrefix}! 🌸 যেকোনো প্রয়োজনে আমাকে নিশ্চিন্তে জানাতে পারেন।`
-      };
-    }
-
-    // FAST-PATH 1B: Instant Feature Guide & Usage Instructions (<1ms response)
-    const guideReply = detectFeatureGuide(cleanMsg, userHonorific);
-    if (guideReply) {
-      return {
-        action: 'general_reply',
-        replyText: guideReply
-      };
-    }
-
-    const isPureCapabilities = /^(?:তুমি\s*কি\s*করতে\s*পারো|কী\s*করতে\s*পারো|ki\s*korte\s*paro|what\s*can\s*you\s*do|তুমি\s*কি\s*করো|help|সাহায্য)[?!\s]*$/i.test(cleanMsg);
-    if (isPureCapabilities) {
-      return {
-        action: 'general_reply',
-        replyText: `আমি আপনার পার্সোনাল এআই অ্যাসিস্ট্যান্ট "স্মৃতি লাইফ" (Smriti Life)। 😊\n\nআমি যা যা করতে পারি:\n• যেকোনো কাজের রিমাইন্ডার মনে করিয়ে দেওয়া (লিখে বা ভয়েস পাঠিয়ে)\n• নির্ধারিত সময়ে কাউকে স্বয়ংক্রিয় হোয়াটসঅ্যাপ বার্তা পাঠানো\n• প্রিয়জনকে আকর্ষণীয় অ্যানিমেটেড উইশ কার্ড পাঠিয়ে দেওয়া\n• জরুরি লোকেশন ও ঠিকানা সংরক্ষণ করে গুগল ম্যাপসে দেখানো\n• কেনাকাটা ও কাজের টু-ডু বা চেকলিস্ট পরিচালনা করা\n\nবলুন${salutationPrefix}, আজকে কী করতে চান?`
-      };
-    }
-
-    // FAST-PATH 2: Instant local parsing for clear, unambiguous actions (<5ms response)
-    const relMins = matchRelativeDuration(cleanMsg);
-
-    // 2A: Wake-up / Alarm relative duration (e.g. "5 mnt por amake uthi diow", "20 mnt por deke diow")
-    const isWakeupIntent = /ঘুম|deke|daki|utha|uthi|uthe|tule|wake|alarm|অ্যালার্ম|ডেকে|তুলে|উঠা|উঠিয়ে/i.test(cleanMsg);
-    if (relMins !== null && isWakeupIntent) {
-      const parsedTime = parseBengaliTime(cleanMsg);
-      const targetDate = parseRelativeDate(cleanMsg, parsedTime);
-      const dStr = targetDate.toISOString().split('T')[0];
-      return {
-        action: 'create_reminder',
-        data: {
-          title: 'ঘুম থেকে ওঠা (ওয়েক-আপ অ্যালার্ম)',
-          category: 'wakeup',
-          isAlarm: true,
-          relativeMinutes: relMins,
-          date: dStr,
-          time: parsedTime
-        },
-        replyText: `⏰ ঠিক আছে${salutationPrefix}! ঠিক ${relMins} মিনিট পর (${formatTime12Hour(parsedTime)}-এ) আপনাকে ঘুম থেকে ডাকার জন্য অ্যালার্ম বাজবে।`
-      };
-    }
-
-    // 2B: Relative task reminder (e.g. "20 minute por reminder dao bazar jete hobe", "১০ মিনিট পর ওষুধ খাওয়ার রিমাইন্ডার দাও")
-    if (relMins !== null && /(?:reminder|রিমাইন্ডার|মনে\s*করিয়ে)/i.test(cleanMsg)) {
-      const parsedTime = parseBengaliTime(cleanMsg);
-      const targetDate = parseRelativeDate(cleanMsg, parsedTime);
-      const dStr = targetDate.toISOString().split('T')[0];
-
-      let taskTitle = cleanMsg
-        .replace(/(\d+|[০-৯]+)\s*(?:minute|minutes|min|mins|mnt|mnts|mint|mints|m|মিনিট(?:ের)?|মি\.)\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after)?/gi, '')
-        .replace(/(?:adha|adho|আধা|অর্ধেক|der|দেড়|দেড়|\d+|[০-৯]+)\s*(?:ghont[ao]|ghant[ao]|hour|hours|hr|hrs|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after)?/gi, '')
-        .replace(/(?:amake|আমাকে|akta|একটা|reminder|রিমাইন্ডার|diow|dio|dao|দাও|দিও|dite|দিতে|hobe|হবে|mone\s*koriye|মনে\s*করিয়ে|koro|করো|set|সেট)/gi, '')
-        .trim();
-      if (!taskTitle || taskTitle.length < 2) taskTitle = 'জরুরি কাজ';
-
-      return {
-        action: 'create_reminder',
-        data: {
-          title: taskTitle,
-          category: 'General',
-          relativeMinutes: relMins,
-          date: dStr,
-          time: parsedTime
-        },
-        replyText: `⏰ ঠিক আছে${salutationPrefix}! ${relMins} মিনিট পর (${formatTime12Hour(parsedTime)}-এ) আপনার "${taskTitle}" রিমাইন্ডারটি সেট করা হয়েছে।`
-      };
-    }
-
-    // 2C: Instant list reminders (Bengali, English & Banglish)
-    const hasDeleteWordInMsg = /(?:ডিলিট|মুছে|delete|remove|ক্লিয়ার|clear|বাতিল|ক্যান্সেল|cancel)/i.test(cleanMsg);
-    const isListRemindersIntent = !hasDeleteWordInMsg && (
-      /^(?:\/reminders?|list\s*reminders?|show\s*reminders?|my\s*reminders?)\b/i.test(cleanMsg) ||
-      /(?:reminder\s*list|reminders\s*list|list\s*reminders?)/i.test(cleanMsg) ||
-      /(?:রিমাইন্ডার|reminder)s?\s*(?:লিস্ট|list)/i.test(cleanMsg) ||
-      /(?:রিমাইন্ডার|reminder)s?\s*(?:গুলো|গুলা|gulo|gula)\s*(?:দেখাও|দেখান|দেখতে\s*চাই|dekhao|dekhaw|show)/i.test(cleanMsg) ||
-      /(?:আমার|amar|my)\s*(?:সব|সকল|all|sob|shob)?\s*(?:রিমাইন্ডার|reminder)s?\s*(?:লিস্ট|list|আছে|ase|ache|দেখাও|dekhao|dekhaw)/i.test(cleanMsg) ||
-      /(?:সব|সকল|all|sob|shob)\s+(?:রিমাইন্ডার|reminder)s?\s*(?:দেখাও|দেখান|দেখতে\s*চাই|dekhao|dekhaw|show)/i.test(cleanMsg) ||
-      /(?:কি\s*কি|কী\s*কী|কোন\s*কোন|ki\s*ki|kon\s*kon)\s*(?:রিমাইন্ডার|reminder)s?/i.test(cleanMsg) ||
-      /(?:রিমাইন্ডার|reminder)s?.*(?:কি\s*কি|কী\s*কী|ki\s*ki|ache|ase|আছে|koyta|koita|কয়টা|কয়টা|কতগুলো)/i.test(cleanMsg)
-    );
-
-    if (isListRemindersIntent) {
-      const isToday = /(?:আজ|আজকের|আজকে|aj|ajke|ajker|today)/i.test(cleanMsg);
-      return {
-        action: 'list_reminders',
-        data: {
-          filter: isToday ? 'today' : 'all'
-        }
-      };
-    }
-
-    // 2D: Instant delete all reminders
-    if (/(?:সব|সকল|all)\s*(?:রিমাইন্ডার|reminder)\s*(?:ডিলিট|মুছে|ক্লিয়ার|বাতিল|delete|clear)/i.test(cleanMsg)) {
-      return { action: 'delete_all_reminders' };
-    }
-
-    // 2E: Instant list notes
-    if (/^(?:\/notes|list\s*notes)\b/i.test(cleanMsg) ||
-        /(?:সব\s*নোট|নোটগুলো|নোটগুলা|নোট\s*লিস্ট)/i.test(cleanMsg) ||
-        /(?:সব|সকল|list)?\s*(?:নোট|note)\s*(?:দেখাও|দেখান|আছে|লিস্ট)/i.test(cleanMsg)) {
+    if (/^\/notes?\b/i.test(cleanMsg)) {
       return { action: 'get_note', data: { searchQuery: 'সব' } };
-    }
-
-    // 2F: Common specific note queries
-    if (/(?:রক্তের\s*গ্রুপ|blood\s*group)/i.test(cleanMsg)) {
-      return { action: 'get_note', data: { searchQuery: 'রক্তের গ্রুপ' } };
-    }
-    if (/(?:ওয়াইফাই|wifi)\s*(?:পাসওয়ার্ড|password)/i.test(cleanMsg)) {
-      return { action: 'get_note', data: { searchQuery: 'ওয়াইফাই পাসওয়ার্ড' } };
-    }
-    if (/(?:বাসার\s*ঠিকানা|অফিসের\s*ঠিকানা|home\s*address|office\s*address)/i.test(cleanMsg)) {
-      const q = /অফিস|office/i.test(cleanMsg) ? 'অফিসের ঠিকানা' : 'বাসার ঠিকানা';
-      return { action: 'get_note', data: { searchQuery: q } };
-    }
-
-    // 2G: Document / Identification / Certificate / Report / Vault Fetch
-    const isDocFetch = /(?:nid|এনআইডি|tin|টিন|certificate|সার্টিফিকেট|সনদ|prescription|প্রেসক্রিপশন|report|রিপোর্ট|পাসপোর্ট|passport|দলিল|রশিদ|ভাউচার|voucher|receipt|bill|বিল|কাগজ|document|ডকুমেন্ট|ভল্ট|vault)/i.test(cleanMsg);
-    const hasFetchWord = /(?:দাও|দিবেন|দিস|দেন|পাঠাও|পাঠান|দেখাও|দেখান|চাই|খুঁজো|খুঁজে|dao|daw|dau|dis|diben|den|pathao|pathan|dehao|dekhaw|dekhan|chai|cay|lagbe|give|send|show|need|kothay|কোথায়|আছে)/i.test(cleanMsg);
-    if (isDocFetch && (hasFetchWord || cleanMsg.split(/\s+/).length <= 5)) {
-      const cleanDocQuery = cleanMsg
-        .replace(/(?:দাও|দিবেন|দিস|দেন|পাঠাও|পাঠান|দেখাও|দেখান|চাই|খুঁজো|খুঁজে|dao|daw|dau|dis|diben|den|pathao|pathan|dehao|dekhaw|dekhan|chai|cay|lagbe|give|send|show|আমার|amar|amr|ta|ti|টা|টি|please|kindly)/gi, '')
-        .trim();
-      return {
-        action: 'get_note',
-        data: { searchQuery: cleanDocQuery || cleanMsg },
-        replyText: ''
-      };
     }
 
     // Fetch settings to get API key
@@ -1507,12 +1362,11 @@ export const analyzeMessage = async (whatsappNumber: string, userMessage: string
 
     const fullSystemInstruction = `${SYSTEM_INSTRUCTION}\n${liveClockPrompt}\n${dynamicRulesPrompt}\n${honorificPrompt}`;
 
-    // Candidate models: Adaptive ordering with fastest active model first
+    // Candidate models: Valid active Gemini Flash models first
     const baseCandidateModels = [
-      'gemini-3.5-flash-lite',
-      'gemini-3.8-flash',
-      'gemini-3.5-flash',
-      'gemini-3-flash-preview'
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash'
     ];
     const candidateModels = [
       activeFastModel,
@@ -2241,10 +2095,8 @@ export const transcribeAudioMessage = async (audioBuffer: Buffer, mimeType: stri
     const genAI = new GoogleGenerativeAI(apiKey);
     const candidateModels = [
       activeFastModel,
-      'gemini-3.5-flash-lite',
-      'gemini-3.8-flash',
-      'gemini-3.5-flash',
       'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
       'gemini-2.0-flash',
       'gemini-1.5-flash'
     ];
@@ -2323,10 +2175,8 @@ export const analyzeAudioMessage = async (whatsappNumber: string, audioBuffer: B
     const genAI = new GoogleGenerativeAI(apiKey);
     const candidateModels = [
       activeFastModel,
-      'gemini-3.5-flash-lite',
-      'gemini-3.8-flash',
-      'gemini-3.5-flash',
       'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
       'gemini-2.0-flash',
       'gemini-1.5-flash'
     ];

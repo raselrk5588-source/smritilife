@@ -226,17 +226,21 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
           return;
         }
 
-        const displayContent = data.data.content || data.data.title || textToProcess;
+        const displayContent = data.data.content || data.data.message || data.data.title || textToProcess;
         setParsedData(data.data);
         setParsedText(displayContent);
         setMode('parsed');
         if (wasVoiceInputRef.current && voiceReplyEnabled) {
-          const spokenSummary =
-            data.data.intent === 'medicine_inquiry'
-              ? displayContent
-              : data.data.intent === 'create_note'
-                ? `আপনার নোট প্রস্তুত করা হয়েছে: ${displayContent}। সেভ বাটনে চাপ দিন।`
-                : `আপনার জন্য প্রস্তুত করা হয়েছে: ${displayContent}। সংরক্ষণ করতে নিচের বাটনে চাপ দিন।`;
+          const isDirectReply =
+            data.data.intent === 'medicine_inquiry' ||
+            data.data.intent === 'general_reply' ||
+            data.data.intent === 'expense_query' ||
+            data.data.intent === 'document_results';
+          const spokenSummary = isDirectReply
+            ? displayContent
+            : data.data.intent === 'create_note'
+              ? `আপনার নোট প্রস্তুত করা হয়েছে: ${displayContent}। সেভ বাটনে চাপ দিন।`
+              : `আপনার জন্য প্রস্তুত করা হয়েছে: ${displayContent}। সংরক্ষণ করতে নিচের বাটনে চাপ দিন।`;
           playBanglaVoiceReply(spokenSummary);
         }
       } else {
@@ -437,7 +441,13 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
   const handleSetReminder = async () => {
     if (!parsedData) return;
 
-    if (parsedData.intent === 'medicine_inquiry' || parsedData.intent === 'document_export' || parsedData.intent === 'document_results') {
+    if (
+      parsedData.intent === 'medicine_inquiry' ||
+      parsedData.intent === 'document_export' ||
+      parsedData.intent === 'document_results' ||
+      parsedData.intent === 'general_reply' ||
+      parsedData.intent === 'expense_query'
+    ) {
       onClose();
       return;
     }
@@ -774,7 +784,7 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
               </div>
             )}
 
-            {parsedData && parsedData.intent !== 'create_note' && parsedData.intent !== 'medicine_inquiry' && parsedData.intent !== 'document_export' && parsedData.intent !== 'document_results' && (
+            {parsedData && parsedData.intent !== 'create_note' && parsedData.intent !== 'medicine_inquiry' && parsedData.intent !== 'document_export' && parsedData.intent !== 'document_results' && parsedData.intent !== 'general_reply' && parsedData.intent !== 'expense_query' && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                   <div className="flex items-center text-slate-600 font-medium text-xs">
@@ -806,7 +816,7 @@ export default function AIAssistantModal({ isOpen, onClose }: { isOpen: boolean;
             onClick={handleSetReminder}
             className="w-full max-w-md bg-gradient-to-r from-emerald-600 to-teal-700 text-white font-bold text-sm py-3.5 rounded-full flex items-center justify-center shadow-lg shadow-emerald-500/30 hover:scale-[1.02] active:scale-95 transition-transform animate-in fade-in zoom-in duration-500 cursor-pointer"
           >
-            {parsedData?.intent === 'medicine_inquiry' || parsedData?.intent === 'document_export' || parsedData?.intent === 'document_results' ? (
+            {parsedData?.intent === 'medicine_inquiry' || parsedData?.intent === 'document_export' || parsedData?.intent === 'document_results' || parsedData?.intent === 'general_reply' || parsedData?.intent === 'expense_query' ? (
               <>
                 <X className="w-4 h-4 mr-2" />
                 ঠিক আছে, বন্ধ করুন

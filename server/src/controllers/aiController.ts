@@ -23,6 +23,203 @@ import Note from '../models/Note';
 import UserDocument from '../models/UserDocument';
 import SystemSettings from '../models/SystemSettings';
 
+/**
+ * Gemini-first analyzer for Web AI Assistant (/api/ai/parse-command).
+ * Reads the user's natural language command (Bengali, Banglish, or English) along with
+ * lightweight metadata of the user's saved documents, reminders, and notes so Gemini can
+ * accurately decide the intent and avoid false regex matches.
+ */
+async function analyzeWebCommandWithGemini(command: string, userId?: string): Promise<any | null> {
+  try {
+    let apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      try {
+        const settings = await SystemSettings.findOne().lean();
+        apiKey = (settings as any)?.geminiApiKey;
+      } catch {}
+    }
+    if (!apiKey) return null;
+
+    const now = new Date();
+    const dhakaDateStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+    const dhakaTimeStr = now.toLocaleTimeString('en-GB', {
+      timeZone: 'Asia/Dhaka',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+
+    let docsCatalog: any[] = [];
+    let remindersCatalog: any[] = [];
+    let notesCatalog: any[] = [];
+
+    if (userId) {
+      const [docs, reminders, notes] = await Promise.all([
+        UserDocument.find({ userId })
+          .select('_id title category fileName tags notes createdAt')
+          .sort({ createdAt: -1 })
+          .limit(50)
+          .lean()
+          .catch(() => []),
+        Reminder.find({ userId })
+          .select('_id title date time category status medicines')
+          .sort({ date: -1, createdAt: -1 })
+          .limit(25)
+          .lean()
+          .catch(() => []),
+        Note.find({ userId })
+          .select('_id title content createdAt')
+          .sort({ createdAt: -1 })
+          .limit(20)
+          .lean()
+          .catch(() => [])
+      ]);
+
+      docsCatalog = (docs as any[]).map((d) => ({
+        id: String(d._id),
+        title: d.title || '',
+        category: d.category || '',
+        fileName: d.fileName || '',
+        tags: Array.isArray(d.tags) ? d.tags.slice(0, 6) : [],
+        notes: typeof d.notes === 'string' ? d.notes.slice(0, 120) : '',
+        date: d.createdAt ? new Date(d.createdAt).toISOString().split('T')[0] : ''
+      }));
+
+      remindersCatalog = (reminders as any[]).map((r) => ({
+        id: String(r._id),
+        title: r.title || '',
+        date: r.date ? new Date(r.date).toISOString().split('T')[0] : '',
+        time: r.time || '',
+        category: r.category || '',
+        status: r.status || ''
+      }));
+
+      notesCatalog = (notes as any[]).map((n) => ({
+        id: String(n._id),
+        title: n.title || '',
+        content: typeof n.content === 'string' ? n.content.slice(0, 150) : ''
+      }));
+    }
+
+    const prompt = `You are Smriti Life AI, an accurate personal assistant for users in Bangladesh (fluent in Bengali, Banglish, and English).
+Current Bangladesh Date: ${dhakaDateStr}
+Current Bangladesh Time (24h): ${dhakaTimeStr}
+
+User's saved documents metadata (newest first):
+${JSON.stringify(docsCatalog)}
+
+User's saved reminders (recent):
+${JSON.stringify(remindersCatalog)}
+
+User's saved notes (recent):
+${JSON.stringify(notesCatalog)}
+
+User's command/question:
+"""
+${command}
+"""
+
+TASK:
+Carefully read the user's command and choose the SINGLE most accurate intent. NEVER misclassify a question or document request as a reminder!
+
+Allowed intents:
+1. "document_search": User is asking to find, view, download, or list their saved files/documents/photos/prescriptions/certificates/NID/passport/bills.
+   - Set "listAll": true if asking for all documents/files.
+   - Put ONLY genuinely matching document IDs from the saved documents list above into "matchedDocIds" (best match first).
+   - If NO saved document genuinely matches what the user asked for, set "matchedDocIds": [] and write an honest Bengali "replyText" explaining it was not found. NEVER pick an unrelated document!
+   - Optional "relatedDocIds": genuinely related document IDs if no exact match.
+2. "document_export": User wants to convert their pasted/written text or ask AI to write a document/letter/application and export it as PDF, Word (.docx), or TXT.
+   - "targets": array containing any of "pdf", "word", "txt" (default ["pdf"] if unspecified).
+   - "title": clean file title.
+   - "bodyText": the text to export (or user's topic if aiCompose is true).
+   - "aiCompose": true if user wants AI to write/compose the content, false if user pasted text to convert.
+3. "medicine_inquiry": User is asking about their medicine schedule/reminders (when to take medicine, what medicines they have, how many days left).
+4. "expense_log": User is recording a new expense (e.g., "বাজারে ৫০০ টাকা খরচ করেছি", "rickshaw 50 tk").
+   - "title": clean expense item name, "amount": positive number, "paymentMethod": "cash"|"bkash"|"nagad"|"card"|"bank".
+5. "expense_query": User is asking how much they spent (today, this month, last 7 days, or on a specific item/category).
+6. "create_reminder": User explicitly wants to set a reminder, task alert, or wake-up/sehri alarm.
+   - "title": clean concise task title WITHOUT command words like "রিমাইন্ডার সেট করো", "মনে করিয়ে দিও".
+   - "date": "YYYY-MM-DD" (in Asia/Dhaka), "time": "HH:mm" (24h format).
+   - "category": "wakeup" | "Medicine" | "Meeting" | "General".
+   - "isAlarm": boolean (true for wake-up/alarm/sehri).
+   - "repeat": "Once" | "Daily".
+7. "create_note": User explicitly wants to save a note or piece of information to remember.
+   - "title": short clean title (2-5 words), "content": clean note body.
+8. "create_special_date": User wants to save a birthday, anniversary, or special wish date.
+   - "title": clean title, "type": "Birthday" | "Anniversary" | "Other", "date": "YYYY-MM-DD", "recurring": true.
+9. "delete_item": User explicitly asks to delete a saved document, note, or reminder.
+   - "targetType": "document" | "note" | "reminder".
+   - "targetId": exact ID from the lists above if matched, else null.
+   - "searchQuery": keyword of item to delete.
+10. "general_reply": User is greeting, asking a general knowledge question, asking about their saved notes/reminders (answer directly & accurately from the provided notes/reminders lists above!), or sending an unclear/ambiguous message.
+   - "title": short Bengali heading (e.g. "💬 স্মৃতি এআই উত্তর").
+   - "replyText": clear, accurate, polite Bengali response. NEVER invent or hallucinate saved data that is not in the lists above, and NEVER claim you deleted or saved something in general_reply!
+
+Return RAW JSON ONLY (no markdown fences):
+{
+  "intent": "...",
+  "title": "",
+  "content": "",
+  "replyText": "",
+  "date": "",
+  "time": "",
+  "category": "General",
+  "isAlarm": false,
+  "repeat": "Once",
+  "type": "Birthday",
+  "recurring": true,
+  "listAll": false,
+  "matchedDocIds": [],
+  "relatedDocIds": [],
+  "targets": ["pdf"],
+  "bodyText": "",
+  "aiCompose": false,
+  "amount": 0,
+  "paymentMethod": "cash",
+  "targetType": "",
+  "targetId": null,
+  "searchQuery": ""
+}`;
+
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const candidateModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+
+    for (const modelName of candidateModels) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 900
+          }
+        });
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`Web command timeout: ${modelName}`)), 10000)
+        );
+        const result: any = await Promise.race([
+          model.generateContent(prompt),
+          timeoutPromise
+        ]);
+        const rawText = result.response.text().trim();
+        const cleanJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+        const jsonMatch = cleanJson.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          if (parsed && typeof parsed.intent === 'string') {
+            return parsed;
+          }
+        }
+      } catch (err: any) {
+        console.warn(`Gemini web command failed (${modelName}):`, err?.message || err);
+      }
+    }
+    return null;
+  } catch (err) {
+    console.warn('analyzeWebCommandWithGemini error, falling back to local parser:', err);
+    return null;
+  }
+}
+
 export const parseCommand = async (req: Request, res: Response) => {
   const extractSubject = (text: string): string => {
     let subject = text;
@@ -86,7 +283,371 @@ export const parseCommand = async (req: Request, res: Response) => {
   try {
     const { command } = req.body;
     const userId = (req as any).user?.id || (req as any).user?._id;
+    const userIdStr = userId ? String(userId) : undefined;
 
+    if (!command || typeof command !== 'string' || !command.trim()) {
+      return res.status(400).json({ success: false, message: 'Command is required' });
+    }
+
+    // =========================================================================
+    // GEMINI-FIRST COMMAND ANALYSIS (Reads user query + saved metadata first)
+    // =========================================================================
+    const aiParsed = await analyzeWebCommandWithGemini(command.trim(), userIdStr);
+    if (aiParsed && aiParsed.intent) {
+      const aiIntent = String(aiParsed.intent);
+
+      // 1. Medicine Inquiry
+      if (aiIntent === 'medicine_inquiry' && userIdStr) {
+        const medAnswer = await handleMedicineInquiry(userIdStr, command);
+        if (medAnswer) {
+          return res.json({
+            success: true,
+            data: {
+              intent: 'medicine_inquiry',
+              title: '💊 ওষুধের রিমাইন্ডার তথ্য',
+              content: medAnswer,
+              message: medAnswer
+            }
+          });
+        }
+        if (aiParsed.replyText) {
+          return res.json({
+            success: true,
+            data: {
+              intent: 'general_reply',
+              title: '💊 ওষুধের তথ্য',
+              content: aiParsed.replyText,
+              message: aiParsed.replyText
+            }
+          });
+        }
+      }
+
+      // 2. Document Export (PDF / Word / TXT)
+      if (aiIntent === 'document_export') {
+        const localExport = detectDocumentExportIntent(command);
+        const rawTargets = Array.isArray(aiParsed.targets) && aiParsed.targets.length > 0
+          ? aiParsed.targets.filter((t: any) => ['pdf', 'word', 'txt'].includes(String(t).toLowerCase())).map((t: any) => String(t).toLowerCase())
+          : (localExport?.targets || ['pdf']);
+        const targets = rawTargets.length > 0 ? rawTargets : ['pdf'];
+        const formatNames = targets
+          .map((t: string) => (t === 'word' ? 'Word (.docx)' : t === 'txt' ? 'TXT (.txt)' : 'PDF'))
+          .join(', ');
+        return res.json({
+          success: true,
+          data: {
+            intent: 'document_export',
+            targets,
+            title: aiParsed.title || localExport?.title || 'Smriti_Document',
+            content: aiParsed.bodyText || localExport?.bodyText || command,
+            aiCompose: typeof aiParsed.aiCompose === 'boolean' ? aiParsed.aiCompose : Boolean(localExport?.isComposeRequest),
+            message: `আপনার লেখাটি ${formatNames} ফাইলে ডাউনলোডের জন্য প্রস্তুত! নিচের বাটনে ট্যাপ করুন।`
+          }
+        });
+      }
+
+      // 3. Expense Log
+      if (aiIntent === 'expense_log' && userIdStr && Number(aiParsed.amount) > 0 && aiParsed.title) {
+        const parsedExp = parseExpenseInput(command);
+        const expDate = parsedExp?.expenseDate || new Date();
+        const amt = Number(aiParsed.amount);
+        const payMethod = ['cash', 'bkash', 'nagad', 'card', 'bank'].includes(aiParsed.paymentMethod)
+          ? aiParsed.paymentMethod
+          : (parsedExp?.paymentMethod || 'cash');
+        await recordExpense(userIdStr, String(aiParsed.title).trim(), amt, payMethod, expDate);
+        return res.json({
+          success: true,
+          data: {
+            intent: 'expense_logged',
+            title: String(aiParsed.title).trim(),
+            amount: amt,
+            message: `💸 খরচ "${String(aiParsed.title).trim()}" (৳${amt}) সফলভাবে সংরক্ষণ করা হয়েছে!`
+          }
+        });
+      }
+
+      // 4. Expense Query
+      if (aiIntent === 'expense_query' && userIdStr) {
+        const parsedExp = parseExpenseInput(command);
+        let reply = '';
+        if (parsedExp && parsedExp.isQuery) {
+          const isItemFiltered = !!(parsedExp.filterItem || parsedExp.filterCategory);
+          const filterLabelBn = parsedExp.filterLabelBn || parsedExp.filterItem || 'খরচ';
+          const filterIcon = parsedExp.filterCategory === 'transport' ? '🚕' :
+                             parsedExp.filterCategory === 'food' ? '🛒' :
+                             parsedExp.filterCategory === 'health' ? '💊' :
+                             parsedExp.filterCategory === 'bills' ? '💡' :
+                             parsedExp.filterCategory === 'shopping' ? '🛍️' : '💰';
+
+          if (parsedExp.queryType === 'monthly') {
+            const year = parsedExp.monthYear?.year || new Date().getFullYear();
+            const month = parsedExp.monthYear?.month || (new Date().getMonth() + 1);
+            const periodLabel = parsedExp.monthYear?.monthLabelBn || 'সারামাসে';
+            const mSummary = await getExpenseSummaryForMonth(userIdStr, year, month, periodLabel);
+            reply = isItemFiltered
+              ? buildFilteredExpenseQueryMessage(
+                  mSummary.monthExpenses,
+                  filterExpensesByKeyword(mSummary.monthExpenses, parsedExp.filterItem, parsedExp.filterCategory),
+                  filterExpensesByKeyword(mSummary.monthExpenses, parsedExp.filterItem, parsedExp.filterCategory).reduce((s, i) => s + i.amount, 0),
+                  mSummary.monthTotal,
+                  filterLabelBn,
+                  periodLabel,
+                  filterIcon
+                )
+              : buildMonthlyExpenseQueryMessage(mSummary.monthTotal, mSummary.monthCount, mSummary.categoryBreakdown, periodLabel, mSummary.monthExpenses);
+          } else if (parsedExp.queryType === 'range' && parsedExp.rangeDays) {
+            const rSummary = await getExpenseSummaryForRange(userIdStr, parsedExp.rangeDays.startDate, parsedExp.rangeDays.endDate, parsedExp.rangeDays.labelBn);
+            reply = isItemFiltered
+              ? buildFilteredExpenseQueryMessage(
+                  rSummary.rangeExpenses,
+                  filterExpensesByKeyword(rSummary.rangeExpenses, parsedExp.filterItem, parsedExp.filterCategory),
+                  filterExpensesByKeyword(rSummary.rangeExpenses, parsedExp.filterItem, parsedExp.filterCategory).reduce((s, i) => s + i.amount, 0),
+                  rSummary.rangeTotal,
+                  filterLabelBn,
+                  rSummary.labelBn,
+                  filterIcon
+                )
+              : buildRangeExpenseQueryMessage(rSummary.rangeExpenses, rSummary.rangeTotal, rSummary.monthTotal, rSummary.labelBn);
+          } else {
+            const targetDate = parsedExp.targetDate || new Date();
+            const dateLabel = parsedExp.dateLabelBn || 'আজকের';
+            const dSummary = await getExpenseSummaryForDate(userIdStr, targetDate, dateLabel);
+            reply = isItemFiltered
+              ? buildFilteredExpenseQueryMessage(
+                  dSummary.dateExpenses,
+                  filterExpensesByKeyword(dSummary.dateExpenses, parsedExp.filterItem, parsedExp.filterCategory),
+                  filterExpensesByKeyword(dSummary.dateExpenses, parsedExp.filterItem, parsedExp.filterCategory).reduce((s, i) => s + i.amount, 0),
+                  dSummary.dateTotal,
+                  filterLabelBn,
+                  dateLabel,
+                  filterIcon
+                )
+              : buildDailyExpenseQueryMessage(dSummary.dateExpenses, dSummary.dateTotal, dSummary.monthTotal, dSummary.dateLabelBn);
+          }
+        } else {
+          const dSummary = await getExpenseSummaryForDate(userIdStr, new Date(), 'আজকের');
+          reply = buildDailyExpenseQueryMessage(dSummary.dateExpenses, dSummary.dateTotal, dSummary.monthTotal, dSummary.dateLabelBn);
+        }
+
+        return res.json({
+          success: true,
+          data: {
+            intent: 'expense_query',
+            title: '💸 আপনার খরচের হিসাব',
+            content: reply,
+            message: reply
+          }
+        });
+      }
+
+      // 5. Document Search (Gemini already read the user's document metadata list!)
+      if (aiIntent === 'document_search') {
+        if (userIdStr) {
+          if (aiParsed.listAll) {
+            const allDocs = await UserDocument.find({ userId: userIdStr })
+              .select('_id title category fileName mimeType createdAt')
+              .sort({ createdAt: -1 })
+              .limit(15)
+              .lean();
+            return res.json({
+              success: true,
+              data: {
+                intent: 'document_results',
+                title: '📁 আপনার সংরক্ষিত ডকুমেন্টসমূহ',
+                content:
+                  allDocs.length > 0
+                    ? `আপনার মেমোরিতে মোট ${allDocs.length}টি ডকুমেন্ট পাওয়া গেছে:`
+                    : 'আপনার ডকুমেন্ট ভল্টে এখনো কোনো ফাইল সেভ করা নেই।',
+                documents: allDocs
+              }
+            });
+          }
+
+          const matchedIds: string[] = Array.isArray(aiParsed.matchedDocIds)
+            ? aiParsed.matchedDocIds.map((id: any) => String(id)).filter(Boolean)
+            : [];
+          const relatedIds: string[] = Array.isArray(aiParsed.relatedDocIds)
+            ? aiParsed.relatedDocIds.map((id: any) => String(id)).filter(Boolean)
+            : [];
+
+          const idsToFetch = matchedIds.length > 0 ? matchedIds : relatedIds;
+          if (idsToFetch.length > 0) {
+            const docsFromDb = await UserDocument.find({
+              userId: userIdStr,
+              _id: { $in: idsToFetch }
+            })
+              .select('_id title category fileName mimeType createdAt')
+              .lean();
+
+            const docMap = new Map(docsFromDb.map((d: any) => [String(d._id), d]));
+            const orderedDocs = idsToFetch
+              .map((id) => docMap.get(id))
+              .filter(Boolean)
+              .slice(0, 8);
+
+            if (orderedDocs.length > 0) {
+              return res.json({
+                success: true,
+                data: {
+                  intent: 'document_results',
+                  title: matchedIds.length > 0 ? '📁 খুঁজে পাওয়া ডকুমেন্ট' : '📁 সম্পর্কিত ডকুমেন্টসমূহ',
+                  content:
+                    aiParsed.replyText ||
+                    (matchedIds.length > 0
+                      ? `আপনার "${(orderedDocs[0] as any).title}" ডকুমেন্টটি পাওয়া গেছে!`
+                      : 'সরাসরি মিল পাওয়া যায়নি, তবে নিচের সম্পর্কিত ডকুমেন্টগুলো পাওয়া গেছে:'),
+                  documents: orderedDocs
+                }
+              });
+            }
+          }
+
+          // Honest "not found" instead of returning random wrong documents
+          return res.json({
+            success: true,
+            data: {
+              intent: 'document_results',
+              title: '📁 ডকুমেন্ট পাওয়া যায়নি',
+              content:
+                aiParsed.replyText ||
+                'দুঃখিত, আপনার ডকুমেন্ট ভল্টে এই নামে কোনো ফাইল পাওয়া যায়নি। আপনি চাইলে ডকুমেন্ট ভল্টে গিয়ে নতুন ফাইল সেভ করতে পারেন।',
+              documents: []
+            }
+          });
+        }
+      }
+
+      // 6. Delete Item
+      if (aiIntent === 'delete_item' && userIdStr) {
+        const targetType = String(aiParsed.targetType || '').toLowerCase();
+        const targetId = aiParsed.targetId ? String(aiParsed.targetId) : null;
+        const searchQ = String(aiParsed.searchQuery || '').trim();
+
+        if (targetType === 'document') {
+          let doc: any = null;
+          if (targetId) {
+            doc = await UserDocument.findOneAndDelete({ _id: targetId, userId: userIdStr }).catch(() => null);
+          }
+          if (!doc && searchQ.length >= 2) {
+            doc = await UserDocument.findOneAndDelete({ userId: userIdStr, title: { $regex: new RegExp(searchQ, 'i') } });
+          }
+          return res.json({
+            success: true,
+            data: {
+              intent: 'delete_success',
+              message: doc ? `ডকুমেন্ট "${doc.title}" সফলভাবে ডিলিট করা হয়েছে!` : 'মুছে ফেলার মতো কোনো মিল থাকা ডকুমেন্ট পাওয়া যায়নি।'
+            }
+          });
+        } else if (targetType === 'note') {
+          let note: any = null;
+          if (targetId) {
+            note = await Note.findOneAndDelete({ _id: targetId, userId: userIdStr }).catch(() => null);
+          }
+          if (!note && searchQ.length >= 2) {
+            note = await Note.findOneAndDelete({ userId: userIdStr, title: { $regex: new RegExp(searchQ, 'i') } });
+          }
+          return res.json({
+            success: true,
+            data: {
+              intent: 'delete_success',
+              message: note ? `নোট "${note.title}" সফলভাবে মুছে ফেলা হয়েছে!` : 'মুছে ফেলার মতো কোনো মিল থাকা নোট পাওয়া যায়নি।'
+            }
+          });
+        } else {
+          let rem: any = null;
+          if (targetId) {
+            rem = await Reminder.findOneAndDelete({ _id: targetId, userId: userIdStr }).catch(() => null);
+          }
+          if (!rem && searchQ.length >= 2) {
+            rem = await Reminder.findOneAndDelete({
+              userId: userIdStr,
+              $or: [
+                { title: { $regex: new RegExp(searchQ, 'i') } },
+                { description: { $regex: new RegExp(searchQ, 'i') } },
+                { 'medicines.name': { $regex: new RegExp(searchQ, 'i') } }
+              ]
+            });
+          }
+          return res.json({
+            success: true,
+            data: {
+              intent: 'delete_success',
+              message: rem ? `রিমাইন্ডার "${rem.title}" সফলভাবে ডিলিট করা হয়েছে!` : 'মুছে ফেলার মতো কোনো মিল থাকা রিমাইন্ডার পাওয়া যায়নি।'
+            }
+          });
+        }
+      }
+
+      // 7. Create Reminder / Alarm
+      if (aiIntent === 'create_reminder') {
+        const fallbackTime = parseBengaliTime(command);
+        const fallbackDateObj = parseRelativeDate(command, fallbackTime);
+        const fallbackDateStr = fallbackDateObj.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+        const validDate = /^\d{4}-\d{2}-\d{2}$/.test(aiParsed.date || '') ? aiParsed.date : fallbackDateStr;
+        const validTime = /^\d{2}:\d{2}$/.test(aiParsed.time || '') ? aiParsed.time : fallbackTime;
+
+        return res.json({
+          success: true,
+          data: {
+            intent: 'create_reminder',
+            title: (aiParsed.title || extractSubject(command)).trim(),
+            date: validDate,
+            time: validTime,
+            category: aiParsed.category || (aiParsed.isAlarm ? 'wakeup' : 'General'),
+            isAlarm: Boolean(aiParsed.isAlarm),
+            repeat: aiParsed.repeat === 'Daily' ? 'Daily' : 'Once',
+            timezone: 'Asia/Dhaka'
+          }
+        });
+      }
+
+      // 8. Create Note
+      if (aiIntent === 'create_note') {
+        return res.json({
+          success: true,
+          data: {
+            intent: 'create_note',
+            title: (aiParsed.title || 'নোট').trim(),
+            content: (aiParsed.content || command).trim()
+          }
+        });
+      }
+
+      // 9. Create Special Date
+      if (aiIntent === 'create_special_date') {
+        const fallbackTime = parseBengaliTime(command);
+        const fallbackDateObj = parseRelativeDate(command, fallbackTime);
+        const fallbackDateStr = fallbackDateObj.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+        const validDate = /^\d{4}-\d{2}-\d{2}$/.test(aiParsed.date || '') ? aiParsed.date : fallbackDateStr;
+        return res.json({
+          success: true,
+          data: {
+            intent: 'create_special_date',
+            title: (aiParsed.title || extractSubject(command)).trim(),
+            type: aiParsed.type || 'Birthday',
+            date: validDate,
+            recurring: aiParsed.recurring !== false
+          }
+        });
+      }
+
+      // 10. General Reply (Direct accurate answer from Gemini without forcing reminder creation)
+      if (aiIntent === 'general_reply' && aiParsed.replyText) {
+        return res.json({
+          success: true,
+          data: {
+            intent: 'general_reply',
+            title: aiParsed.title || '💬 স্মৃতি এআই উত্তর',
+            content: aiParsed.replyText,
+            message: aiParsed.replyText
+          }
+        });
+      }
+    }
+
+    // =========================================================================
+    // FALLBACK LOCAL PARSER (Used ONLY if Gemini API is unavailable/errors)
+    // =========================================================================
     if (userId && command) {
       const medAnswer = await handleMedicineInquiry(userId, command);
       if (medAnswer) {

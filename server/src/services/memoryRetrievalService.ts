@@ -403,14 +403,24 @@ Return JSON ONLY:
 
   try {
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite' });
-    const res = await model.generateContent(prompt);
-    const text = res.response.text();
-    const cleanJson = text.replace(/```json/g, '').replace(/```/g, '').trim();
-    const parsed = JSON.parse(cleanJson);
+    const candidateModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+    for (const modelName of candidateModels) {
+      try {
+        const model = genAI.getGenerativeModel({ model: modelName });
+        const res = await model.generateContent(prompt);
+        const text = res.response.text();
+        const cleanJson = text.replace(/```json/g, '').replace(/```/g, '').trim();
+        const jsonMatch = cleanJson.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) continue;
+        const parsed = JSON.parse(jsonMatch[0]);
 
-    if (parsed.found && typeof parsed.index === 'number' && parsed.index >= 1 && parsed.index <= reminders.length) {
-      return reminders[parsed.index - 1];
+        if (parsed.found && typeof parsed.index === 'number' && parsed.index >= 1 && parsed.index <= reminders.length) {
+          return reminders[parsed.index - 1];
+        }
+        return null;
+      } catch {
+        continue;
+      }
     }
   } catch {
     return null;

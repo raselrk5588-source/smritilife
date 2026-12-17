@@ -851,7 +851,171 @@ export interface DocumentMatchResult {
 }
 
 /**
+ * Gemini-first semantic document matcher: reads the user's query (Bengali, Banglish, or English)
+ * against the user's saved document metadata and selects exact matching document IDs.
+ * Returns null only if Gemini is unavailable/errors (triggering local fallback).
+ */
+async function matchDocumentsWithGemini(
+  query: string,
+  userDocs: any[],
+  extractedTargetYear: number | null
+): Promise<DocumentMatchResult | null> {
+  try {
+    let apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      const settings = await SystemSettings.findOne().lean();
+      apiKey = (settings as any)?.geminiApiKey;
+    }
+    if (!apiKey) return null;
+
+    const docsSlice = userDocs.slice(0, 80);
+    const docById = new Map<string, any>();
+    const catalog = docsSlice.map((d) => {
+      const id = String(d._id);
+      docById.set(id, d);
+      const docYear = getDocYear(d);
+      const dateStr = d.createdAt ? new Date(d.createdAt).toISOString().split('T')[0] : '';
+      return {
+        id,
+        title: d.title || '',
+        category: d.category || '',
+        fileName: d.fileName || '',
+        tags: Array.isArray(d.tags) ? d.tags.slice(0, 8) : [],
+        notes: typeof d.notes === 'string' ? d.notes.slice(0, 140) : '',
+        year: docYear,
+        date: dateStr
+      };
+    });
+
+    const prompt = `You are Smriti Life AI, an expert personal document vault search engine for users in Bangladesh.
+User's query (Bengali, Banglish, or English): "${query}"
+
+Here is the user's saved documents list (ordered newest first):
+${JSON.stringify(catalog)}
+
+TASK:
+Carefully read the user's query and find which saved document(s) genuinely match what the user is asking for.
+
+STRICT RULES:
+1. Understand Bengali, Banglish, English, synonyms, and typos (e.g., "bijli bill" = "বিদ্যুৎ বিল", "daktar er kagoj" = "Prescription", "nid" = "এনআইডি", "baba r passport" = "Father's Passport", "bike paper" = "Bike License/Document").
+2. Put ONLY genuine matching document IDs in "matchedIds" (best match first, newest first if tied).
+3. NEVER guess or force-match an unrelated document! If the user asks for something NOT in the list (e.g., asks for "Passport" when only "Electricity Bill" exists), return "matchedIds": [].
+4. If the user asks for a specific year (e.g. "2024 er bill") and the item exists ONLY in other years, set "yearNotFound": true, "targetYear": 2024, "matchedIds": [], and put the other-year versions of that same item in "relatedIds".
+5. If there is no exact match, you may put genuinely related/alternative documents in "relatedIds" (up to 5). Otherwise leave "relatedIds": [].
+6. Only return IDs that exist verbatim in the list above.
+
+Return RAW JSON ONLY (no markdown):
+{
+  "matchedIds": ["id1"],
+  "relatedIds": [],
+  "targetYear": null,
+  "yearNotFound": false,
+  "itemKeyword": "short subject name"
+}`;
+
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const candidateModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+    let parsed: any = null;
+
+    for (const modelName of candidateModels) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          generationConfig: {
+            temperature: 0.0,
+            maxOutputTokens: 400
+          }
+        });
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`Document match timeout: ${modelName}`)), 7000)
+        );
+        const result: any = await Promise.race([
+          model.generateContent(prompt),
+          timeoutPromise
+        ]);
+        const rawText = result.response.text().trim();
+        const cleanJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+        const jsonMatch = cleanJson.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          parsed = JSON.parse(jsonMatch[0]);
+          break;
+        }
+      } catch (err: any) {
+        console.warn(`Gemini document match failed (${modelName}):`, err?.message || err);
+      }
+    }
+
+    if (!parsed || !Array.isArray(parsed.matchedIds)) {
+      return null;
+    }
+
+    const validMatchedDocs = parsed.matchedIds
+      .map((id: any) => docById.get(String(id)))
+      .filter(Boolean);
+    const validRelatedDocs = Array.isArray(parsed.relatedIds)
+      ? parsed.relatedIds
+          .map((id: any) => docById.get(String(id)))
+          .filter((d: any) => d && !validMatchedDocs.some((m: any) => String(m._id) === String(d._id)))
+      : [];
+
+    const effectiveYear =
+      typeof parsed.targetYear === 'number' && parsed.targetYear >= 1990 && parsed.targetYear <= 2100
+        ? parsed.targetYear
+        : extractedTargetYear;
+
+    if (parsed.yearNotFound && effectiveYear && validMatchedDocs.length === 0) {
+      const allYears: number[] = Array.from(new Set<number>(validRelatedDocs.map((d: any) => Number(getDocYear(d))))).sort((a, b) => b - a);
+      return {
+        doc: null,
+        targetYear: effectiveYear,
+        matchedByYear: false,
+        itemKeyword: parsed.itemKeyword || validRelatedDocs[0]?.title || query,
+        otherAvailableYears: allYears,
+        allMatchingDocs: validRelatedDocs,
+        yearNotFound: true,
+        relatedDocs: validRelatedDocs
+      };
+    }
+
+    if (validMatchedDocs.length === 0) {
+      const requestedDocTypes = SPECIFIC_DOC_TYPES.filter((t) => t.pattern.test(query));
+      return {
+        doc: null,
+        targetYear: effectiveYear,
+        matchedByYear: false,
+        itemKeyword: parsed.itemKeyword || query,
+        otherAvailableYears: [],
+        allMatchingDocs: [],
+        docTypeMismatch: requestedDocTypes.length > 0,
+        requestedDocType: requestedDocTypes[0] || null,
+        suggestedAlternativeDoc: validRelatedDocs[0] || null,
+        relatedDocs: validRelatedDocs
+      };
+    }
+
+    const primaryDoc = validMatchedDocs[0];
+    const primaryYear = getDocYear(primaryDoc);
+    const allYears: number[] = Array.from(new Set<number>(validMatchedDocs.map((d: any) => Number(getDocYear(d)))));
+    const otherYears: number[] = allYears.filter((yr) => yr !== (effectiveYear || primaryYear)).sort((a, b) => b - a);
+
+    return {
+      doc: primaryDoc,
+      targetYear: effectiveYear,
+      matchedByYear: Boolean(effectiveYear && primaryYear === effectiveYear),
+      itemKeyword: parsed.itemKeyword || primaryDoc.title,
+      otherAvailableYears: otherYears,
+      allMatchingDocs: validMatchedDocs,
+      relatedDocs: validRelatedDocs
+    };
+  } catch (err) {
+    console.warn('matchDocumentsWithGemini error, using local fallback:', err);
+    return null;
+  }
+}
+
+/**
  * Find matching document for user with intelligent Year & Version discrimination
+ * Uses Gemini-first semantic matching with local keyword/regex fallback.
  */
 export async function findMatchingDocumentWithVersion(
   userId: string,
@@ -874,6 +1038,12 @@ export async function findMatchingDocumentWithVersion(
 
   // 1. Detect target year in user query (e.g., 2026, 2024, ২০২৪)
   const targetYear = extractYearFromText(query);
+
+  // 1B. Gemini-First Semantic Document Search (accurate for Bengali, Banglish & English)
+  const geminiResult = await matchDocumentsWithGemini(query, userDocs, targetYear);
+  if (geminiResult) {
+    return geminiResult;
+  }
 
   let clean = query
     .replace(/[?,।!]/g, '')
