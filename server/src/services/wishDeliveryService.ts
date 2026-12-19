@@ -150,7 +150,8 @@ export const sendMetaWhatsAppTemplate = async (
   templateName: string,
   parameters: string[],
   languageCode: string = 'bn',
-  buttonUrlSlug?: string
+  buttonUrlSlug?: string,
+  headerImageUrl?: string
 ): Promise<boolean> => {
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -162,12 +163,24 @@ export const sendMetaWhatsAppTemplate = async (
 
   const formattedTo = formatBangladeshPhone(to);
 
-  const components: any[] = [
-    {
-      type: 'body',
-      parameters: parameters.map(p => ({ type: 'text', text: p }))
-    }
-  ];
+  const components: any[] = [];
+
+  if (headerImageUrl) {
+    components.push({
+      type: 'header',
+      parameters: [
+        {
+          type: 'image',
+          image: { link: headerImageUrl }
+        }
+      ]
+    });
+  }
+
+  components.push({
+    type: 'body',
+    parameters: parameters.map(p => ({ type: 'text', text: p }))
+  });
 
   if (buttonUrlSlug) {
     components.push({

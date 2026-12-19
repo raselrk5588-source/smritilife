@@ -30,6 +30,7 @@ import FCommerce from './pages/FCommerce';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import Terms from './pages/Terms';
 import WhatsAppRedirect from './pages/WhatsAppRedirect';
+import SosCallPage from './pages/SosCallPage';
 import MaintenanceGuard from './components/MaintenanceGuard';
 import VisitorTracker from './components/VisitorTracker';
 
@@ -61,6 +62,9 @@ function App() {
         {/* Digital Greeting Card Route (Public) */}
         <Route path="/w/:id" element={<ViewWish />} />
         <Route path="/wish/:id" element={<ViewWish />} />
+
+        {/* Emergency SOS 1-Tap Call Redirect Page (Public) */}
+        <Route path="/sos-call/:phone" element={<SosCallPage />} />
         
         {/* Subscription Paywall & Return Routes */}
         <Route path="/paywall" element={<Paywall />} />

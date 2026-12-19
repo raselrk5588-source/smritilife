@@ -1,6 +1,7 @@
 import User, { IUser, IEmergencyContact } from '../models/User';
 import SosAlert, { ISosAlert, ISosContactNotification } from '../models/SosAlert';
 import { sendMetaWhatsAppMessage } from '../controllers/whatsappController';
+import { sendMetaWhatsAppTemplate } from './wishDeliveryService';
 import { triggerAwajSosVoiceCalls } from './voiceCallService';
 import { normalizeMobile } from '../utils/subscriptionHelper';
 
@@ -147,11 +148,88 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
   const locationHint = address || (user.district ? `${user.district}` : undefined);
 
   // Dispatch WhatsApp alerts AND AwajDigital SOS Voice Calls in parallel for minimum latency!
+  const sosTemplateName = process.env.WHATSAPP_SOS_TEMPLATE_NAME || 'smriti_sos_emergency';
+  const sosTemplateLang = process.env.WHATSAPP_SOS_TEMPLATE_LANG || 'bn';
+  const sosHeaderImageUrl =
+    (process.env.WHATSAPP_SOS_HEADER_IMAGE_URL || 'https://smritilife.com/robot-icon.png').trim();
+
+  const normalizedUserDigits = normalizeMobile(userPhone) || userPhone.replace(/\D/g, '');
+  const buttonPhoneSlug = normalizedUserDigits.startsWith('88')
+    ? normalizedUserDigits
+    : normalizedUserDigits.startsWith('01')
+      ? `88${normalizedUserDigits}`
+      : normalizedUserDigits;
+  const displayUserPhone = buttonPhoneSlug ? `+${buttonPhoneSlug}` : (userPhone || 'উপলব্ধ নয়');
+
+  const locationParam = (() => {
+    if (address && mapUrl) return `${address} (${mapUrl})`;
+    if (mapUrl) return mapUrl;
+    if (address) return address;
+    if (user.district) return `${user.district}, বাংলাদেশ`;
+    return 'লোকেশন দেওয়া হয়নি';
+  })();
+
+  const sosNow = new Date();
+  const templateTimeParam =
+    sosNow.toLocaleDateString('bn-BD', {
+      timeZone: 'Asia/Dhaka',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric'
+    }) +
+    ', ' +
+    sosNow.toLocaleTimeString('bn-BD', {
+      timeZone: 'Asia/Dhaka',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
+
+  const extraInfoParts: string[] = [];
+  if (bloodGroup) extraInfoParts.push(`রক্তের গ্রুপ: ${bloodGroup}`);
+  if (medicalNotes) extraInfoParts.push(medicalNotes);
+  if (
+    note &&
+    note.trim() &&
+    !/^(?:sos|এসওএস|বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|help|help\s*me|হেল্প|সাহায্য)[!.\s\?।]*$/i.test(note.trim())
+  ) {
+    extraInfoParts.push(note.trim());
+  }
+  const extraInfoParam = extraInfoParts.length > 0 ? extraInfoParts.join(' | ') : 'জরুরি সাহায্য প্রয়োজন';
+  const templateBodyParams = [userName, displayUserPhone, locationParam, extraInfoParam, templateTimeParam];
+
   const whatsappPromise = (async () => {
     for (const contact of uniqueContacts) {
       const alertText = buildContactAlertMessage(contact.name);
       try {
-        const sent = await sendMetaWhatsAppMessage(contact.phone, alertText);
+        // 1. Try Meta Utility Template first (bypasses 24-hour customer window)
+        // First with Image Header + Dynamic Call URL Button, then without Image Header if needed
+        let sent = false;
+        if (process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) {
+          sent = await sendMetaWhatsAppTemplate(
+            contact.phone,
+            sosTemplateName,
+            templateBodyParams,
+            sosTemplateLang,
+            buttonPhoneSlug || undefined,
+            sosHeaderImageUrl || undefined
+          );
+          if (!sent && sosHeaderImageUrl) {
+            sent = await sendMetaWhatsAppTemplate(
+              contact.phone,
+              sosTemplateName,
+              templateBodyParams,
+              sosTemplateLang,
+              buttonPhoneSlug || undefined
+            );
+          }
+        }
+
+        // 2. Fallback to direct WhatsApp text if template is pending approval or fails
+        if (!sent) {
+          sent = await sendMetaWhatsAppMessage(contact.phone, alertText);
+        }
+
         if (sent) {
           notifications.push({
             name: contact.name,
