@@ -11,6 +11,7 @@ import Pregnancy from '../models/Pregnancy';
 import { computePregnancyStats } from './pregnancyService';
 import { enToBnDigits } from './expenseService';
 import { triggerAwajAlarmVoiceCall } from './voiceCallService';
+import { processDuePendingSosCalls } from './sosService';
 
 export interface ActiveAlarmRinger {
   reminderId: string;
@@ -331,12 +332,26 @@ export const startReminderScheduler = () => {
             let deliveredViaTemplate = false;
             if (process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) {
               // 4 parameters: {{1}}=Sender, {{2}}=Topic/Title, {{3}}=Time/Date, {{4}}=Message Body
+              // Template has HEADER: IMAGE + static URL button (no dynamic button slug)
+              const reminderHeaderImageUrl = (
+                process.env.WHATSAPP_REMINDER_HEADER_IMAGE_URL || 'https://smritilife.com/robot-icon.png'
+              ).trim();
               deliveredViaTemplate = await sendMetaWhatsAppTemplate(
                 reminder.recipientPhone,
                 templateName,
                 [senderDisplay, topicDisplay, formattedTimeDate, messageBody],
-                templateLang
+                templateLang,
+                undefined,
+                reminderHeaderImageUrl || undefined
               );
+              if (!deliveredViaTemplate && reminderHeaderImageUrl) {
+                deliveredViaTemplate = await sendMetaWhatsAppTemplate(
+                  reminder.recipientPhone,
+                  templateName,
+                  [senderDisplay, topicDisplay, formattedTimeDate, messageBody],
+                  templateLang
+                );
+              }
             }
 
             // Fallback to direct text alert if template is not yet approved on Meta or delivery failed
@@ -1083,6 +1098,7 @@ export const startReminderScheduler = () => {
     setTimeout(() => {
       checkAndDispatchReminders();
       checkAndDispatchRamadanAlerts();
+      processDuePendingSosCalls().catch(() => {});
       scheduleClockAlignedTicks();
     }, msUntilNextMark);
   };

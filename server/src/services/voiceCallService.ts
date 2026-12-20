@@ -439,8 +439,9 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
     });
 
     const data = (await res.json().catch(() => ({}))) as any;
+    const isSoftError = data?.success === false || Boolean(data?.error);
 
-    if (!res.ok) {
+    if (!res.ok || isSoftError) {
       console.warn(
         `[VoiceCallService] Awaj direct-tts failed (${res.status}) for ${recipient}:`,
         JSON.stringify(data)
@@ -453,12 +454,12 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
         requestId: fallbackReqId,
         scriptText: resolvedAudio.scriptText,
         deliveryMethod: 'direct_tts',
-        reason: `http_${res.status}`,
+        reason: isSoftError ? String(data?.error || data?.message || 'api_soft_error') : `http_${res.status}`,
         responseData: data
       };
     }
 
-    console.log(`📞 [VoiceCallService] Voice call queued via /broadcasts/direct-tts fallback to ${recipient} (Sender: ${sender}, Req: ${fallbackReqId})`);
+    console.log(`📞 [VoiceCallService] Voice call queued via /broadcasts/direct-tts fallback to ${recipient} (Sender: ${sender}, Req: ${fallbackReqId}, Resp: ${JSON.stringify(data).slice(0, 300)})`);
     return {
       success: true,
       sender,
@@ -662,8 +663,9 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
     });
 
     const data = (await res.json().catch(() => ({}))) as any;
-    if (res.ok) {
-      console.log(`🚨📞 [VoiceCallService] SOS voice call queued via /broadcasts/direct-tts fallback to ${validPhones.join(', ')}`);
+    const isSoftError = data?.success === false || Boolean(data?.error);
+    if (res.ok && !isSoftError) {
+      console.log(`🚨📞 [VoiceCallService] SOS voice call queued via /broadcasts/direct-tts fallback to ${validPhones.join(', ')} (Resp: ${JSON.stringify(data).slice(0, 300)})`);
       return {
         success: true,
         calledPhones: validPhones,
@@ -685,7 +687,7 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
       requestId: fallbackReqId,
       scriptText: finalScriptText,
       deliveryMethod: 'direct_tts',
-      reason: `http_${res.status}`
+      reason: isSoftError ? String(data?.error || data?.message || 'api_soft_error') : `http_${res.status}`
     };
   } catch (err: any) {
     console.error('[VoiceCallService] Awaj SOS direct-tts exception:', err?.message || err);

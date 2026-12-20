@@ -4,8 +4,9 @@ export interface ISosContactNotification {
   name: string;
   phone: string;
   status: 'sent' | 'failed';
+  templateDelivered?: boolean;
   error?: string;
-  callStatus?: 'pending' | 'sent' | 'failed' | 'skipped';
+  callStatus?: 'pending' | 'calling' | 'sent' | 'failed' | 'skipped';
   callError?: string;
 }
 
@@ -25,6 +26,7 @@ export interface ISosAlert extends Document {
   medicalNotes?: string;
   emergencyContactsNotified: ISosContactNotification[];
   status: 'active' | 'resolved';
+  pendingCallAt?: Date;
   resolvedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -50,12 +52,14 @@ const SosAlertSchema: Schema = new Schema(
         name: { type: String, required: true },
         phone: { type: String, required: true },
         status: { type: String, enum: ['sent', 'failed'], default: 'sent' },
+        templateDelivered: { type: Boolean, default: false },
         error: { type: String },
-        callStatus: { type: String, enum: ['pending', 'sent', 'failed', 'skipped'] },
+        callStatus: { type: String, enum: ['pending', 'calling', 'sent', 'failed', 'skipped'] },
         callError: { type: String }
       }
     ],
     status: { type: String, enum: ['active', 'resolved'], default: 'active' },
+    pendingCallAt: { type: Date, index: true },
     resolvedAt: { type: Date }
   },
   { timestamps: true }

@@ -34,18 +34,44 @@ export async function acknowledgeSosContactResponse(fromPhone: string): Promise<
   if (!normalized) return false;
 
   const pending = pendingSosCalls.get(normalized);
-  if (!pending) return false;
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingSosCalls.delete(normalized);
+  }
 
-  clearTimeout(pending.timer);
-  pendingSosCalls.delete(normalized);
+  // Also check MongoDB so acknowledgement works even after a server restart
+  const dbAlert = await SosAlert.findOne({
+    status: 'active',
+    emergencyContactsNotified: {
+      $elemMatch: {
+        phone: normalized,
+        callStatus: 'pending'
+      }
+    }
+  }).sort({ createdAt: -1 });
+
+  if (!pending && !dbAlert) return false;
+
+  const alertId = pending?.alertId || dbAlert!._id.toString();
+  const dbContact = dbAlert?.emergencyContactsNotified?.find((c) => normalizeMobile(c.phone) === normalized);
+  const contactName = pending?.contactName || dbContact?.name || 'জরুরি কন্টাক্ট';
+  const contactPhone = pending?.contactPhone || dbContact?.phone || normalized;
+  const userName = pending?.userName || dbAlert?.userName || 'আপনার প্রিয়জন';
+  const userPhone = pending?.userPhone || dbAlert?.userPhone || '';
+
+  let senderWhatsApp = pending?.senderWhatsApp;
+  if (!senderWhatsApp && dbAlert?.userId) {
+    const senderUser = await User.findById(dbAlert.userId).select('whatsapp mobile').lean().catch(() => null);
+    senderWhatsApp = (senderUser as any)?.whatsapp || (senderUser as any)?.mobile || userPhone;
+  }
 
   console.log(
-    `✅ [SOS-Escalation] Contact ${pending.contactName} (${normalized}) responded on WhatsApp -> Cancelled pending Awaj voice call (Alert ${pending.alertId})`
+    `✅ [SOS-Escalation] Contact ${contactName} (${normalized}) responded on WhatsApp -> Cancelled pending Awaj voice call (Alert ${alertId})`
   );
 
-  // Update SosAlert record in DB
-  SosAlert.updateOne(
-    { _id: pending.alertId, 'emergencyContactsNotified.phone': pending.contactPhone },
+  // Atomically update SosAlert record in DB
+  await SosAlert.updateOne(
+    { _id: alertId, 'emergencyContactsNotified.phone': contactPhone, 'emergencyContactsNotified.callStatus': 'pending' },
     {
       $set: {
         'emergencyContactsNotified.$.callStatus': 'skipped',
@@ -57,19 +83,95 @@ export async function acknowledgeSosContactResponse(fromPhone: string): Promise<
   // Confirm to the emergency contact
   sendMetaWhatsAppMessage(
     fromPhone,
-    `✅ ধন্যবাদ ${pending.contactName}! *${pending.userName}*-এর SOS সতর্কবার্তায় আপনার সাড়া পাওয়া গেছে (তাই আপনার ফোনে জরুরি কল বন্ধ করা হয়েছে)।\n\n📞 অনুগ্রহ করে দ্রুত *${pending.userName}* (${pending.userPhone})-এর সাথে যোগাযোগ করুন।`
+    `✅ ধন্যবাদ ${contactName}! *${userName}*-এর SOS সতর্কবার্তায় আপনার সাড়া পাওয়া গেছে (তাই আপনার ফোনে জরুরি কল বন্ধ করা হয়েছে)।\n\n📞 অনুগ্রহ করে দ্রুত *${userName}* (${userPhone})-এর সাথে যোগাযোগ করুন।`
   ).catch(() => {});
 
   // Notify the SOS sender that this emergency contact responded
-  if (pending.senderWhatsApp) {
+  if (senderWhatsApp) {
     sendMetaWhatsAppMessage(
-      pending.senderWhatsApp,
-      `✅ *SOS আপডেট:* আপনার জরুরি কন্টাক্ট *${pending.contactName}* (${pending.contactPhone}) আপনার SOS বার্তায় সাড়া দিয়েছেন!`
+      senderWhatsApp,
+      `✅ *SOS আপডেট:* আপনার জরুরি কন্টাক্ট *${contactName}* (${contactPhone}) আপনার SOS বার্তায় সাড়া দিয়েছেন!`
     ).catch(() => {});
   }
 
   return true;
 }
+
+const dispatchSinglePendingSosCall = async (entry: {
+  alertId: string;
+  contactName: string;
+  contactPhone: string;
+  userName: string;
+  userPhone: string;
+  locationHint?: string;
+  note?: string;
+}): Promise<void> => {
+  const key = normalizeMobile(entry.contactPhone);
+  const existing = pendingSosCalls.get(key);
+  if (existing) {
+    clearTimeout(existing.timer);
+    pendingSosCalls.delete(key);
+  }
+
+  // Atomic claim in MongoDB so the call never fires twice (timer + poller + restart safe)
+  const claimed = await SosAlert.findOneAndUpdate(
+    {
+      _id: entry.alertId,
+      status: 'active',
+      emergencyContactsNotified: {
+        $elemMatch: {
+          phone: entry.contactPhone,
+          callStatus: 'pending'
+        }
+      }
+    },
+    {
+      $set: { 'emergencyContactsNotified.$.callStatus': 'calling' }
+    },
+    { new: true }
+  );
+
+  if (!claimed) {
+    return;
+  }
+
+  console.log(
+    `📞 [SOS-Escalation] No WhatsApp response from ${entry.contactName} (${key}) after ${SOS_CALL_DELAY_SECONDS}s -> Placing Awaj SOS voice call (Alert ${entry.alertId})`
+  );
+
+  try {
+    const callResult = await triggerAwajSosVoiceCalls({
+      alertId: entry.alertId,
+      phones: [entry.contactPhone],
+      userName: entry.userName,
+      userPhone: entry.userPhone,
+      locationHint: entry.locationHint,
+      note: entry.note
+    });
+
+    const wasCalled = (callResult.calledPhones || []).includes(entry.contactPhone);
+    await SosAlert.updateOne(
+      { _id: entry.alertId, 'emergencyContactsNotified.phone': entry.contactPhone },
+      {
+        $set: {
+          'emergencyContactsNotified.$.callStatus': wasCalled ? 'sent' : 'failed',
+          'emergencyContactsNotified.$.callError': wasCalled ? undefined : (callResult.reason || 'call_failed')
+        }
+      }
+    ).catch(() => {});
+  } catch (err: any) {
+    console.error(`[SOS-Escalation] Delayed Awaj call error for ${key}:`, err?.message || err);
+    await SosAlert.updateOne(
+      { _id: entry.alertId, 'emergencyContactsNotified.phone': entry.contactPhone },
+      {
+        $set: {
+          'emergencyContactsNotified.$.callStatus': 'failed',
+          'emergencyContactsNotified.$.callError': err?.message || 'call_exception'
+        }
+      }
+    ).catch(() => {});
+  }
+};
 
 function schedulePendingSosVoiceCall(entry: Omit<PendingSosContactCall, 'timer' | 'createdAt'>): void {
   const key = normalizeMobile(entry.contactPhone);
@@ -82,46 +184,10 @@ function schedulePendingSosVoiceCall(entry: Omit<PendingSosContactCall, 'timer' 
   }
 
   const delayMs = SOS_CALL_DELAY_SECONDS * 1000;
-  const timer = setTimeout(async () => {
-    const active = pendingSosCalls.get(key);
-    if (!active || active.alertId !== entry.alertId) return;
-    pendingSosCalls.delete(key);
-
-    console.log(
-      `📞 [SOS-Escalation] No WhatsApp response from ${entry.contactName} (${key}) after ${SOS_CALL_DELAY_SECONDS}s -> Placing Awaj SOS voice call (Alert ${entry.alertId})`
-    );
-
-    try {
-      const callResult = await triggerAwajSosVoiceCalls({
-        phones: [entry.contactPhone],
-        userName: entry.userName,
-        userPhone: entry.userPhone,
-        locationHint: entry.locationHint,
-        note: entry.note
-      });
-
-      const wasCalled = (callResult.calledPhones || []).includes(entry.contactPhone);
-      await SosAlert.updateOne(
-        { _id: entry.alertId, 'emergencyContactsNotified.phone': entry.contactPhone },
-        {
-          $set: {
-            'emergencyContactsNotified.$.callStatus': wasCalled ? 'sent' : 'failed',
-            'emergencyContactsNotified.$.callError': wasCalled ? undefined : (callResult.reason || 'call_failed')
-          }
-        }
-      ).catch(() => {});
-    } catch (err: any) {
-      console.error(`[SOS-Escalation] Delayed Awaj call error for ${key}:`, err?.message || err);
-      await SosAlert.updateOne(
-        { _id: entry.alertId, 'emergencyContactsNotified.phone': entry.contactPhone },
-        {
-          $set: {
-            'emergencyContactsNotified.$.callStatus': 'failed',
-            'emergencyContactsNotified.$.callError': err?.message || 'call_exception'
-          }
-        }
-      ).catch(() => {});
-    }
+  const timer = setTimeout(() => {
+    dispatchSinglePendingSosCall(entry).catch((err) => {
+      console.error('[SOS-Escalation] Timer dispatch error:', err?.message || err);
+    });
   }, delayMs);
 
   pendingSosCalls.set(key, {
@@ -129,6 +195,39 @@ function schedulePendingSosVoiceCall(entry: Omit<PendingSosContactCall, 'timer' 
     timer,
     createdAt: Date.now()
   });
+}
+
+/**
+ * MongoDB-backed poller invoked every 15s by reminderScheduler.
+ * Guarantees pending 5-minute SOS calls fire even if the server restarts/redeploys.
+ */
+export async function processDuePendingSosCalls(): Promise<void> {
+  try {
+    const dueAlerts = await SosAlert.find({
+      status: 'active',
+      pendingCallAt: { $lte: new Date() },
+      'emergencyContactsNotified.callStatus': 'pending'
+    }).limit(10);
+
+    for (const alert of dueAlerts) {
+      const locationHint = alert.location?.address || undefined;
+      for (const c of alert.emergencyContactsNotified) {
+        if (c.callStatus === 'pending') {
+          await dispatchSinglePendingSosCall({
+            alertId: alert._id.toString(),
+            contactName: c.name,
+            contactPhone: c.phone,
+            userName: alert.userName,
+            userPhone: alert.userPhone,
+            locationHint,
+            note: alert.note
+          });
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[SOS-Escalation] processDuePendingSosCalls error:', err?.message || err);
+  }
 }
 
 export interface TriggerSosParams {
@@ -331,8 +430,9 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
         // 1. Try Meta Utility Template first (bypasses 24-hour customer window)
         // First with Image Header + Dynamic Call URL Button, then without Image Header if needed
         let sent = false;
+        let templateDelivered = false;
         if (process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) {
-          sent = await sendMetaWhatsAppTemplate(
+          templateDelivered = await sendMetaWhatsAppTemplate(
             contact.phone,
             sosTemplateName,
             templateBodyParams,
@@ -340,8 +440,8 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
             buttonPhoneSlug || undefined,
             sosHeaderImageUrl || undefined
           );
-          if (!sent && sosHeaderImageUrl) {
-            sent = await sendMetaWhatsAppTemplate(
+          if (!templateDelivered && sosHeaderImageUrl) {
+            templateDelivered = await sendMetaWhatsAppTemplate(
               contact.phone,
               sosTemplateName,
               templateBodyParams,
@@ -349,6 +449,7 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
               buttonPhoneSlug || undefined
             );
           }
+          sent = templateDelivered;
         }
 
         // 2. Fallback to direct WhatsApp text if template is pending approval or fails
@@ -360,7 +461,8 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
           notifications.push({
             name: contact.name,
             phone: contact.phone,
-            status: 'sent'
+            status: 'sent',
+            templateDelivered
           });
           notifiedCount++;
         } else {
@@ -368,6 +470,7 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
             name: contact.name,
             phone: contact.phone,
             status: 'failed',
+            templateDelivered: false,
             error: 'WhatsApp dispatch failed'
           });
         }
@@ -426,7 +529,8 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     }
   }
 
-  // Create SOS Alert Record
+  // Create SOS Alert Record (with MongoDB-backed pendingCallAt so 5-min escalation survives restarts)
+  const hasPendingCalls = shouldPlaceVoiceCalls && notifications.some((n) => n.callStatus === 'pending');
   const alert = await SosAlert.create({
     userId: user._id,
     userName,
@@ -442,7 +546,8 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     bloodGroup,
     medicalNotes,
     emergencyContactsNotified: notifications,
-    status: 'active'
+    status: 'active',
+    pendingCallAt: hasPendingCalls ? new Date(Date.now() + SOS_CALL_DELAY_SECONDS * 1000) : undefined
   });
 
   // Schedule delayed AwajDigital voice calls ONLY for contacts who received WhatsApp and haven't responded yet
@@ -546,6 +651,19 @@ export async function resolveSosAlert(userId: string, alertId?: string): Promise
   for (const alert of activeAlerts) {
     alert.status = 'resolved';
     alert.resolvedAt = new Date();
+    // Cancel any pending 5-min outbound SOS calls for this alert
+    for (const c of alert.emergencyContactsNotified) {
+      const key = normalizeMobile(c.phone);
+      const pending = pendingSosCalls.get(key);
+      if (pending && pending.alertId === alert._id.toString()) {
+        clearTimeout(pending.timer);
+        pendingSosCalls.delete(key);
+      }
+      if (c.callStatus === 'pending') {
+        c.callStatus = 'skipped';
+        c.callError = 'user_marked_safe';
+      }
+    }
     await alert.save();
 
     // Notify contacts that the user is now safe

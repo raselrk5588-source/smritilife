@@ -32,7 +32,14 @@ export default function ViewWish() {
   useEffect(() => {
     const fetchWish = async () => {
       try {
-        const res = await fetch(`${import.meta.env.VITE_API_URL}/wishes/public/${id}`);
+        let cleanId = id || '';
+        try {
+          cleanId = decodeURIComponent(cleanId);
+        } catch {
+          // ignore malformed URI sequence
+        }
+        cleanId = cleanId.replace(/\{\{\s*\d+\s*\}\}/g, '').trim();
+        const res = await fetch(`${import.meta.env.VITE_API_URL}/wishes/public/${encodeURIComponent(cleanId)}`);
         if (res.ok) {
           const data = await res.json();
           setWishData(prev => ({

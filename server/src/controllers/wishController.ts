@@ -23,7 +23,13 @@ export const getPublicWish = async (req: Request, res: Response) => {
   try {
     // Check if the ID is a smartCardId or a Mongo ID
     let wish = null;
-    const id = req.params.id as string;
+    let id = (req.params.id as string) || '';
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      // ignore malformed URI sequence
+    }
+    id = id.replace(/\{\{\s*\d+\s*\}\}/g, '').trim();
     if (mongoose.Types.ObjectId.isValid(id)) {
       wish = await Wish.findById(id);
     }

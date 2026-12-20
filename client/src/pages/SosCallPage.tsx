@@ -3,7 +3,15 @@ import { useParams } from 'react-router-dom';
 import { PhoneCall, MessageCircle, ShieldAlert, Copy, Check } from 'lucide-react';
 
 function normalizePhoneForDialer(raw?: string): { display: string; tel: string; wa: string } {
-  const digits = (raw || '').replace(/\D/g, '');
+  let cleaned = raw || '';
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    // ignore malformed URI sequence
+  }
+  // Strip accidental Meta template placeholder prefix ({{1}} / %7B%7B1%7D%7D)
+  cleaned = cleaned.replace(/\{\{\s*\d+\s*\}\}/g, '');
+  const digits = cleaned.replace(/\D/g, '');
   if (!digits) {
     return { display: '', tel: '', wa: '' };
   }
