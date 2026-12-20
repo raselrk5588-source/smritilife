@@ -5,6 +5,132 @@ import { sendMetaWhatsAppTemplate } from './wishDeliveryService';
 import { triggerAwajSosVoiceCalls } from './voiceCallService';
 import { normalizeMobile } from '../utils/subscriptionHelper';
 
+interface PendingSosContactCall {
+  alertId: string;
+  contactName: string;
+  contactPhone: string;
+  userName: string;
+  userPhone: string;
+  senderWhatsApp?: string;
+  locationHint?: string;
+  note?: string;
+  timer: NodeJS.Timeout;
+  createdAt: number;
+}
+
+// Tracks emergency contacts who received an SOS WhatsApp message and are awaiting response
+// Keyed by normalized 11-digit BD mobile (e.g. "01711000000")
+const pendingSosCalls = new Map<string, PendingSosContactCall>();
+
+const SOS_CALL_DELAY_SECONDS = Math.max(15, Number(process.env.SOS_CALL_DELAY_SECONDS || 60));
+
+/**
+ * Called whenever ANY incoming WhatsApp message/button arrives from a phone number.
+ * If that number has a pending SOS voice call escalation, cancels the outbound call,
+ * marks it acknowledged in MongoDB, and notifies both the contact and the SOS sender.
+ */
+export async function acknowledgeSosContactResponse(fromPhone: string): Promise<boolean> {
+  const normalized = normalizeMobile(fromPhone);
+  if (!normalized) return false;
+
+  const pending = pendingSosCalls.get(normalized);
+  if (!pending) return false;
+
+  clearTimeout(pending.timer);
+  pendingSosCalls.delete(normalized);
+
+  console.log(
+    `✅ [SOS-Escalation] Contact ${pending.contactName} (${normalized}) responded on WhatsApp -> Cancelled pending Awaj voice call (Alert ${pending.alertId})`
+  );
+
+  // Update SosAlert record in DB
+  SosAlert.updateOne(
+    { _id: pending.alertId, 'emergencyContactsNotified.phone': pending.contactPhone },
+    {
+      $set: {
+        'emergencyContactsNotified.$.callStatus': 'skipped',
+        'emergencyContactsNotified.$.callError': 'contact_responded_whatsapp'
+      }
+    }
+  ).catch((err) => console.warn('[SOS-Escalation] Failed to update acknowledged status:', err?.message || err));
+
+  // Confirm to the emergency contact
+  sendMetaWhatsAppMessage(
+    fromPhone,
+    `✅ ধন্যবাদ ${pending.contactName}! *${pending.userName}*-এর SOS সতর্কবার্তায় আপনার সাড়া পাওয়া গেছে (তাই আপনার ফোনে জরুরি কল বন্ধ করা হয়েছে)।\n\n📞 অনুগ্রহ করে দ্রুত *${pending.userName}* (${pending.userPhone})-এর সাথে যোগাযোগ করুন।`
+  ).catch(() => {});
+
+  // Notify the SOS sender that this emergency contact responded
+  if (pending.senderWhatsApp) {
+    sendMetaWhatsAppMessage(
+      pending.senderWhatsApp,
+      `✅ *SOS আপডেট:* আপনার জরুরি কন্টাক্ট *${pending.contactName}* (${pending.contactPhone}) আপনার SOS বার্তায় সাড়া দিয়েছেন!`
+    ).catch(() => {});
+  }
+
+  return true;
+}
+
+function schedulePendingSosVoiceCall(entry: Omit<PendingSosContactCall, 'timer' | 'createdAt'>): void {
+  const key = normalizeMobile(entry.contactPhone);
+  if (!key) return;
+
+  const existing = pendingSosCalls.get(key);
+  if (existing) {
+    clearTimeout(existing.timer);
+    pendingSosCalls.delete(key);
+  }
+
+  const delayMs = SOS_CALL_DELAY_SECONDS * 1000;
+  const timer = setTimeout(async () => {
+    const active = pendingSosCalls.get(key);
+    if (!active || active.alertId !== entry.alertId) return;
+    pendingSosCalls.delete(key);
+
+    console.log(
+      `📞 [SOS-Escalation] No WhatsApp response from ${entry.contactName} (${key}) after ${SOS_CALL_DELAY_SECONDS}s -> Placing Awaj SOS voice call (Alert ${entry.alertId})`
+    );
+
+    try {
+      const callResult = await triggerAwajSosVoiceCalls({
+        phones: [entry.contactPhone],
+        userName: entry.userName,
+        userPhone: entry.userPhone,
+        locationHint: entry.locationHint,
+        note: entry.note
+      });
+
+      const wasCalled = (callResult.calledPhones || []).includes(entry.contactPhone);
+      await SosAlert.updateOne(
+        { _id: entry.alertId, 'emergencyContactsNotified.phone': entry.contactPhone },
+        {
+          $set: {
+            'emergencyContactsNotified.$.callStatus': wasCalled ? 'sent' : 'failed',
+            'emergencyContactsNotified.$.callError': wasCalled ? undefined : (callResult.reason || 'call_failed')
+          }
+        }
+      ).catch(() => {});
+    } catch (err: any) {
+      console.error(`[SOS-Escalation] Delayed Awaj call error for ${key}:`, err?.message || err);
+      await SosAlert.updateOne(
+        { _id: entry.alertId, 'emergencyContactsNotified.phone': entry.contactPhone },
+        {
+          $set: {
+            'emergencyContactsNotified.$.callStatus': 'failed',
+            'emergencyContactsNotified.$.callError': err?.message || 'call_exception'
+          }
+        }
+      ).catch(() => {});
+    }
+  }, delayMs);
+
+  pendingSosCalls.set(key, {
+    ...entry,
+    timer,
+    createdAt: Date.now()
+  });
+}
+
 export interface TriggerSosParams {
   userId: string;
   source: 'whatsapp' | 'web';
@@ -256,41 +382,47 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     }
   })();
 
-  const voiceCallPromise = shouldPlaceVoiceCalls
-    ? triggerAwajSosVoiceCalls({
-        phones: uniqueContacts.map(c => c.phone),
-        userName,
-        userPhone,
-        locationHint,
-        note
-      }).catch(err => ({
-        success: false,
-        calledPhones: [] as string[],
-        failedPhones: uniqueContacts.map(c => c.phone),
-        reason: err?.message || 'voice_call_exception'
-      }))
-    : Promise.resolve({
-        success: false,
-        calledPhones: [] as string[],
-        failedPhones: [] as string[],
-        reason: recentCallAlert ? 'cooldown_60s' : 'no_contacts'
-      });
+  // 1. Send SOS WhatsApp alerts first to all emergency contacts
+  await whatsappPromise;
 
-  const [, voiceCallResult] = await Promise.all([whatsappPromise, voiceCallPromise]);
+  // 2. If WhatsApp delivery FAILED for any contact, call those failed contacts immediately.
+  //    For contacts who RECEIVED the WhatsApp alert, wait SOS_CALL_DELAY_SECONDS (default 60s)
+  //    and place an AwajDigital SOS voice call ONLY if they do NOT respond on WhatsApp!
+  const failedWhatsAppPhones = notifications
+    .filter((n) => n.status === 'failed')
+    .map((n) => n.phone);
 
-  const calledSet = new Set(voiceCallResult.calledPhones || []);
-  const failedCallSet = new Set(voiceCallResult.failedPhones || []);
   let callsPlacedCount = 0;
+  if (shouldPlaceVoiceCalls && failedWhatsAppPhones.length > 0) {
+    const immediateCallResult = await triggerAwajSosVoiceCalls({
+      phones: failedWhatsAppPhones,
+      userName,
+      userPhone,
+      locationHint,
+      note
+    }).catch((err) => ({
+      success: false,
+      calledPhones: [] as string[],
+      failedPhones: failedWhatsAppPhones,
+      reason: err?.message || 'voice_call_exception'
+    }));
+
+    const calledSet = new Set(immediateCallResult.calledPhones || []);
+    const failedCallSet = new Set(immediateCallResult.failedPhones || []);
+    for (const notif of notifications) {
+      if (calledSet.has(notif.phone)) {
+        notif.callStatus = 'sent';
+        callsPlacedCount++;
+      } else if (failedCallSet.has(notif.phone)) {
+        notif.callStatus = 'failed';
+        notif.callError = immediateCallResult.reason || 'call_failed';
+      }
+    }
+  }
 
   for (const notif of notifications) {
-    if (calledSet.has(notif.phone)) {
-      notif.callStatus = 'sent';
-      callsPlacedCount++;
-    } else if (failedCallSet.has(notif.phone)) {
-      notif.callStatus = 'failed';
-      notif.callError = voiceCallResult.reason || 'call_failed';
-    } else {
-      notif.callStatus = 'skipped';
+    if (!notif.callStatus) {
+      notif.callStatus = shouldPlaceVoiceCalls ? 'pending' : 'skipped';
     }
   }
 
@@ -313,9 +445,30 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     status: 'active'
   });
 
+  // Schedule delayed AwajDigital voice calls ONLY for contacts who received WhatsApp and haven't responded yet
+  if (shouldPlaceVoiceCalls) {
+    const senderWhatsApp = user.whatsapp || user.mobile;
+    for (const notif of notifications) {
+      if (notif.status === 'sent') {
+        schedulePendingSosVoiceCall({
+          alertId: alert._id.toString(),
+          contactName: notif.name,
+          contactPhone: notif.phone,
+          userName,
+          userPhone,
+          senderWhatsApp,
+          locationHint,
+          note
+        });
+      }
+    }
+  }
+
   let summaryMessage = '🚨 আপনার কোনো জরুরি কন্টাক্ট সেভ করা নেই। অবিলম্বে জাতীয় জরুরি সেবা ৯৯৯ এ কল করুন!';
   if (contacts.length > 0) {
-    if (callsPlacedCount > 0) {
+    if (notifiedCount > 0 && shouldPlaceVoiceCalls) {
+      summaryMessage = `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে হোয়াটসঅ্যাপে পাঠানো হয়েছে!\n\n📞 আগামী ${SOS_CALL_DELAY_SECONDS} সেকেন্ডের মধ্যে যেসব নম্বর থেকে সাড়া আসবে না, তাদের ফোনে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল চলে যাবে।`;
+    } else if (callsPlacedCount > 0) {
       summaryMessage = `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে হোয়াটসঅ্যাপে এবং ${callsPlacedCount} জনকে সরাসরি ভয়েস কলের মাধ্যমে পাঠানো হয়েছে!`;
     } else {
       summaryMessage = `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে পাঠানো হয়েছে!`;

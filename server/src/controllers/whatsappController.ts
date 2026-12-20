@@ -19,7 +19,7 @@ import Debt from '../models/Debt';
 import Expense from '../models/Expense';
 import { checkUserAccess, normalizeMobile } from '../utils/subscriptionHelper';
 import { getMaintenanceStatus, updateMaintenanceCache } from '../services/maintenanceService';
-import { triggerSosAlert, updateEmergencyProfile, resolveSosAlert } from '../services/sosService';
+import { triggerSosAlert, updateEmergencyProfile, resolveSosAlert, acknowledgeSosContactResponse } from '../services/sosService';
 import { analyzeMessage, analyzeAudioMessage, transcribeAudioMessage, formatTime12Hour, parseBengaliTime, parseRelativeDate, matchRelativeDuration, cleanPersonName, hasExplicitDateOrDay, invalidateRulesCache, getLastUserTurn } from '../services/aiWhatsAppService';
 import { searchReminders, formatReminderMatchMessage, formatMultipleRemindersMessage } from '../services/memoryRetrievalService';
 import { deliverWishCard, getOccasionImageUrl, getOccasionTitle } from '../services/wishDeliveryService';
@@ -2510,6 +2510,14 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             fromNumber,
             `🔐 *স্মৃতি লাইফ (Smriti Life) লগইন ওটিপি*\n\nআপনার ওয়ান-টাইম লগইন কোড: *${dynamicOtp}*\n\n⏱ কোডটি আগামী ৫ মিনিট কার্যকর থাকবে। নিরাপত্তার স্বার্থে এটি কাউকে শেয়ার করবেন না।\n\n👉 স্মৃতি লাইফ ওয়েবসাইটে গিয়ে লগইন ফর্মে এই কোডটি দিয়ে প্রবেশ সম্পন্ন করুন:\nhttps://smritilife.com/auth`
           );
+          return;
+        }
+
+        // Emergency SOS Contact Acknowledgement:
+        // If this phone number received an SOS WhatsApp alert and is awaiting voice call escalation,
+        // any reply cancels the pending outbound call (works even for non-Smriti contacts!).
+        const wasSosAck = await acknowledgeSosContactResponse(fromNumber);
+        if (wasSosAck) {
           return;
         }
 
