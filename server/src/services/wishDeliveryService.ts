@@ -6,6 +6,25 @@ import ErrorLog from '../models/ErrorLog';
 
 const headerMediaCache = new Map<string, { mediaId: string; expiresAt: number }>();
 
+const pendingTemplateFallbacks = new Map<
+  string,
+  { to: string; templateName: string; fallbackText: string; expiresAt: number }
+>();
+
+export const consumeTemplateFallback = (
+  wamid: string
+): { to: string; templateName: string; fallbackText: string } | null => {
+  const now = Date.now();
+  for (const [key, val] of pendingTemplateFallbacks.entries()) {
+    if (val.expiresAt <= now) pendingTemplateFallbacks.delete(key);
+  }
+  const entry = pendingTemplateFallbacks.get(wamid);
+  if (!entry) return null;
+  pendingTemplateFallbacks.delete(wamid);
+  if (entry.expiresAt <= now) return null;
+  return { to: entry.to, templateName: entry.templateName, fallbackText: entry.fallbackText };
+};
+
 const sanitizeTemplateParam = (val: any): string => {
   const cleaned = String(val ?? '')
     .replace(/[\r\n\t]+/g, ' ')
@@ -236,7 +255,8 @@ export const sendMetaWhatsAppTemplate = async (
   parameters: string[],
   languageCode: string = 'bn',
   buttonUrlSlug?: string,
-  headerImageUrl?: string
+  headerImageUrl?: string,
+  fallbackTextOnAsyncFailure?: string
 ): Promise<boolean> => {
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -339,7 +359,16 @@ export const sendMetaWhatsAppTemplate = async (
           }
           await new Promise(r => setTimeout(r, 800));
         } else {
-          console.log(`✅ [WishDelivery] Meta Template "${templateName}" (${lang}) sent successfully to ${formattedTo}!`);
+          const wamid = data?.messages?.[0]?.id ? String(data.messages[0].id) : '';
+          if (wamid && fallbackTextOnAsyncFailure) {
+            pendingTemplateFallbacks.set(wamid, {
+              to: formattedTo,
+              templateName,
+              fallbackText: fallbackTextOnAsyncFailure,
+              expiresAt: Date.now() + 10 * 60 * 1000
+            });
+          }
+          console.log(`✅ [WishDelivery] Meta Template "${templateName}" (${lang}) sent successfully to ${formattedTo}!${wamid ? ` (wamid: ${wamid})` : ''}`);
           return true;
         }
       } catch (error: any) {

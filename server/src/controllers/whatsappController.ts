@@ -22,7 +22,8 @@ import { getMaintenanceStatus, updateMaintenanceCache } from '../services/mainte
 import { triggerSosAlert, updateEmergencyProfile, resolveSosAlert, acknowledgeSosContactResponse } from '../services/sosService';
 import { analyzeMessage, analyzeAudioMessage, transcribeAudioMessage, formatTime12Hour, parseBengaliTime, parseRelativeDate, matchRelativeDuration, cleanPersonName, hasExplicitDateOrDay, invalidateRulesCache, getLastUserTurn } from '../services/aiWhatsAppService';
 import { searchReminders, formatReminderMatchMessage, formatMultipleRemindersMessage } from '../services/memoryRetrievalService';
-import { deliverWishCard, getOccasionImageUrl, getOccasionTitle } from '../services/wishDeliveryService';
+import { deliverWishCard, getOccasionImageUrl, getOccasionTitle, consumeTemplateFallback } from '../services/wishDeliveryService';
+import ErrorLog from '../models/ErrorLog';
 import {
   resolveMeetingParticipants,
   sendMeetingInvitation,
@@ -2253,11 +2254,23 @@ export const receiveWebhook = async (req: Request, res: Response) => {
       const messages = value?.messages;
       const statuses = value?.statuses;
 
-      // Log delivery statuses (especially failures due to 24h window or invalid number)
+      // Log delivery statuses (especially failures due to 24h window, billing 131042, or invalid number)
       if (statuses && statuses.length > 0) {
         for (const st of statuses) {
           if (st.status === 'failed') {
             console.warn(`[Meta Webhook] WhatsApp message ${st.id} FAILED to deliver to ${st.recipient_id}:`, JSON.stringify(st.errors));
+            ErrorLog.create({
+              source: 'Backend',
+              message: `Meta Webhook Delivery FAILED to ${st.recipient_id} (wamid: ${st.id})`,
+              stack: JSON.stringify(st.errors || st),
+              path: '/whatsapp/webhook/status'
+            }).catch(() => {});
+
+            const fb = st.id ? consumeTemplateFallback(String(st.id)) : null;
+            if (fb) {
+              console.warn(`[Meta Webhook] Template "${fb.templateName}" failed async for ${st.recipient_id} -> sending plain-text fallback!`);
+              await sendMetaWhatsAppMessage(st.recipient_id || fb.to, fb.fallbackText).catch(() => {});
+            }
           }
         }
       }

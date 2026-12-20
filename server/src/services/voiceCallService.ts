@@ -503,6 +503,7 @@ export interface SosVoiceCallResult {
   audioUrl?: string;
   deliveryMethod?: 'direct_audio_url' | 'direct_tts';
   reason?: string;
+  responseData?: any;
 }
 
 /**
@@ -663,7 +664,17 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
     });
 
     const data = (await res.json().catch(() => ({}))) as any;
-    const isSoftError = data?.success === false || Boolean(data?.error);
+    const isSoftError =
+      data?.success === false ||
+      Boolean(data?.error) ||
+      data?.status === 'failed' ||
+      data?.status === 'rejected';
+
+    await recordVoiceCallDiagnostic(
+      `AwajDigital SOS direct-tts response (${res.status}) for ${validPhones.join(',')}`,
+      data
+    );
+
     if (res.ok && !isSoftError) {
       console.log(`🚨📞 [VoiceCallService] SOS voice call queued via /broadcasts/direct-tts fallback to ${validPhones.join(', ')} (Resp: ${JSON.stringify(data).slice(0, 300)})`);
       return {
@@ -673,7 +684,8 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
         sender,
         requestId: fallbackReqId,
         scriptText: finalScriptText,
-        deliveryMethod: 'direct_tts'
+        deliveryMethod: 'direct_tts',
+        responseData: data
       };
     }
 
@@ -687,7 +699,8 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
       requestId: fallbackReqId,
       scriptText: finalScriptText,
       deliveryMethod: 'direct_tts',
-      reason: isSoftError ? String(data?.error || data?.message || 'api_soft_error') : `http_${res.status}`
+      reason: isSoftError ? String(data?.error || data?.message || data?.status || 'api_soft_error') : `http_${res.status}`,
+      responseData: data
     };
   } catch (err: any) {
     console.error('[VoiceCallService] Awaj SOS direct-tts exception:', err?.message || err);

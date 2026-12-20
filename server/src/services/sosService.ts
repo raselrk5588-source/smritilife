@@ -438,7 +438,8 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
             templateBodyParams,
             sosTemplateLang,
             buttonPhoneSlug || undefined,
-            sosHeaderImageUrl || undefined
+            sosHeaderImageUrl || undefined,
+            alertText
           );
           if (!templateDelivered && sosHeaderImageUrl) {
             templateDelivered = await sendMetaWhatsAppTemplate(
@@ -446,7 +447,9 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
               sosTemplateName,
               templateBodyParams,
               sosTemplateLang,
-              buttonPhoneSlug || undefined
+              buttonPhoneSlug || undefined,
+              undefined,
+              alertText
             );
           }
           sent = templateDelivered;
