@@ -22,7 +22,7 @@ interface PendingSosContactCall {
 // Keyed by normalized 11-digit BD mobile (e.g. "01711000000")
 const pendingSosCalls = new Map<string, PendingSosContactCall>();
 
-const SOS_CALL_DELAY_SECONDS = Math.max(15, Number(process.env.SOS_CALL_DELAY_SECONDS || 60));
+const SOS_CALL_DELAY_SECONDS = Math.max(15, Number(process.env.SOS_CALL_DELAY_SECONDS || 300));
 
 /**
  * Called whenever ANY incoming WhatsApp message/button arrives from a phone number.
@@ -464,10 +464,15 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
     }
   }
 
+  const delayLabelBn =
+    SOS_CALL_DELAY_SECONDS >= 60
+      ? `${Math.round(SOS_CALL_DELAY_SECONDS / 60)} মিনিটের`
+      : `${SOS_CALL_DELAY_SECONDS} সেকেন্ডের`;
+
   let summaryMessage = '🚨 আপনার কোনো জরুরি কন্টাক্ট সেভ করা নেই। অবিলম্বে জাতীয় জরুরি সেবা ৯৯৯ এ কল করুন!';
   if (contacts.length > 0) {
     if (notifiedCount > 0 && shouldPlaceVoiceCalls) {
-      summaryMessage = `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে হোয়াটসঅ্যাপে পাঠানো হয়েছে!\n\n📞 আগামী ${SOS_CALL_DELAY_SECONDS} সেকেন্ডের মধ্যে যেসব নম্বর থেকে সাড়া আসবে না, তাদের ফোনে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল চলে যাবে।`;
+      summaryMessage = `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে হোয়াটসঅ্যাপে পাঠানো হয়েছে!\n\n📞 আগামী ${delayLabelBn} মধ্যে যেসব নম্বর থেকে সাড়া আসবে না, তাদের ফোনে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল চলে যাবে।`;
     } else if (callsPlacedCount > 0) {
       summaryMessage = `🚨 আপনার SOS সতর্কবার্তা ${notifiedCount} জন জরুরি কন্টাক্টকে হোয়াটসঅ্যাপে এবং ${callsPlacedCount} জনকে সরাসরি ভয়েস কলের মাধ্যমে পাঠানো হয়েছে!`;
     } else {
