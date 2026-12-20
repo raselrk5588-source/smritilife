@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Search, Bell, Mic, FileText, Calendar, Users, Gift, LayoutTemplate, Phone, Video, ShoppingCart, Cake, Bot, ChevronRight, MoreVertical, Moon, Wallet, Handshake, FolderArchive, Store, MessageSquare, Baby } from 'lucide-react';
+import { Search, Bell, Mic, FileText, Calendar, Users, Gift, LayoutTemplate, Phone, Video, ShoppingCart, Cake, Bot, ChevronRight, MoreVertical, Moon, Wallet, Handshake, FolderArchive, Store, MessageSquare, Baby, TrendingUp } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import AIAssistantModal from '../components/AIAssistantModal';
@@ -411,6 +411,27 @@ export default function Home() {
             <span className="text-[10px] md:text-xs font-bold text-slate-700 text-center leading-tight truncate px-1 w-full">{t('কন্টাক্টস', 'Contacts')}</span>
           </Link>
         </div>
+
+        {/* Investment & Profit Tracker Entry Card */}
+        <Link
+          to="/app/investments"
+          className="bg-gradient-to-r from-[#0A7756] via-emerald-700 to-teal-700 text-white rounded-2xl p-3 sm:p-3.5 shadow-sm hover:shadow-md active:scale-[0.99] transition flex items-center justify-between group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+              <TrendingUp className="w-5 h-5 text-white" />
+            </div>
+            <div className="min-w-0">
+              <h4 className="text-xs sm:text-sm font-black tracking-tight truncate">
+                {t('ইনভেস্টমেন্ট ও লাভ-ক্ষতি', 'Investment & Profit')}
+              </h4>
+              <p className="text-[10px] sm:text-[11px] text-emerald-100 font-medium truncate">
+                {t('বিনিয়োগ, প্রাপ্ত টাকা ও প্রফিট ট্র্যাকার', 'Track invested amount, returns & ROI')}
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-emerald-100 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+        </Link>
 
         {/* Women Health & Maternal Care Section: Period & Pregnancy (2 Columns) */}
         <div className="grid grid-cols-2 gap-2 sm:gap-3">

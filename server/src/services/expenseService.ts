@@ -858,6 +858,12 @@ export const parseExpenseInput = (text: string, referenceDate: Date = new Date()
     return null;
   }
 
+  // Exclude investment / profit / return operations so Gemini routes them to log_investment / log_investment_return / investment_query
+  const isInvestmentRelated = /(?:ইনভেস্ট|ইনভেস্টমেন্ট|বিনিয়োগ|বিনিয়োগ|প্রফিট|মুনাফা|লাভ\s*(?:হয়েছে|হইছে|পেয়েছি|পাইছি|কত|হলো)|\b(?:invest|invested|investment|investing|profit|profite|roi)\b)/i.test(clean);
+  if (isInvestmentRelated) {
+    return null;
+  }
+
   // Exclude complaints, feedback, or inquiries about reminders, wishes, messages, or bots
   const isNonExpenseTopic = /(?:wish|শুভেচ্ছা|birthday|জন্মদিন|reminder|রিমাইন্ডার|message|বার্তা|gadha|গাধা|keno\s*reminder|reminder\s*(?:hisabe|hisebe)|কেন\s*রিমাইন্ডার|রিমাইন্ডার\s*(?:হিসেবে|হিসাবে)|pathano\s*holo|পাঠানো\s*হলো|wish\s*kore|wish\s*patha)/i.test(clean);
   if (isNonExpenseTopic) {

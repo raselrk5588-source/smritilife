@@ -1237,6 +1237,41 @@ Possible actions:
    - "category"?: "food" | "transport" | "health" | "bills" | "shopping" | "education" | "entertainment" | "other"
    - "filterItem"?: string
 
+21. log_investment:
+   When the user invests money into a business, shop, stock/share market, property, FDR/DPS/sanchaypatra, partnership, crypto, or any venture.
+   Examples in Bengali/Banglish/English:
+   - "দোকানে ৫০০০০ টাকা ইনভেস্ট করেছি" -> action: "log_investment", data: { "title": "দোকান ইনভেস্টমেন্ট", "amount": 50000, "category": "business" }
+   - "share market e 20000 taka invest korlam" -> action: "log_investment", data: { "title": "শেয়ার মার্কেট", "amount": 20000, "category": "stock" }
+   - "রনির ব্যবসায় ১ লক্ষ টাকা বিনিয়োগ করেছি" -> action: "log_investment", data: { "title": "রনির ব্যবসা", "amount": 100000, "category": "partnership" }
+   CRITICAL RULES:
+   - NEVER use "save_note" or "log_expense" for investments! ALWAYS use "log_investment".
+   - Keep the exact numeric amount from the user's message.
+   Fields in "data":
+   - "title": string (clean investment name)
+   - "amount": number (exact positive amount invested)
+   - "category": "business" | "stock" | "property" | "savings" | "partnership" | "crypto" | "other"
+   - "notes"?: string
+
+22. log_investment_return:
+   When the user receives money, profit, dividend, or return back from an investment.
+   Examples in Bengali/Banglish/English:
+   - "দোকান ইনভেস্টমেন্ট থেকে ১৫০০০ টাকা পাইছি" -> action: "log_investment_return", data: { "title": "দোকান ইনভেস্টমেন্ট", "amount": 15000 }
+   - "share market theke 25000 taka pelam" -> action: "log_investment_return", data: { "title": "শেয়ার মার্কেট", "amount": 25000 }
+   - "ব্যবসা থেকে ১০০০০ টাকা প্রফিট পেয়েছি" -> action: "log_investment_return", data: { "title": "ব্যবসা", "amount": 10000, "note": "প্রফিট" }
+   Fields in "data":
+   - "title": string (name of the investment)
+   - "amount": number (exact positive amount received)
+   - "note"?: string
+
+23. investment_query:
+   When the user asks how much they invested, how much they received back, or how much profit/loss they made.
+   Examples in Bengali/Banglish/English:
+   - "আমার ইনভেস্টমেন্ট হিসাব দেখাও" -> action: "investment_query", data: { "searchQuery": "সব" }
+   - "কত টাকা ইনভেস্ট করেছি আর কত লাভ হয়েছে?" -> action: "investment_query", data: { "searchQuery": "সব" }
+   - "দোকান ইনভেস্টমেন্টে কত প্রফিট হয়েছে?" -> action: "investment_query", data: { "searchQuery": "দোকান" }
+   Fields in "data":
+   - "searchQuery"?: string (specific investment title or "সব" for full report)
+
 ### STRICT RULES FOR UNCLEAR, AMBIGUOUS, OR UNRECOGNIZED INPUTS (MANDATORY):
 1. If the user's message is unclear, ambiguous, incomplete, gibberish, or does not clearly match any recognized intent (reminder, debt, wish, document, contact, location, note, greeting, prayer time):
    - DO NOT invent, assume, or guess an action!

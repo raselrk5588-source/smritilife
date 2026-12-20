@@ -23,6 +23,7 @@ import CompleteProfile from './pages/CompleteProfile';
 import Ramadan from './pages/Ramadan';
 import Expenses from './pages/Expenses';
 import Debts from './pages/Debts';
+import Investments from './pages/Investments';
 import PeriodTracker from './pages/PeriodTracker';
 import PregnancyTracker from './pages/PregnancyTracker';
 import Documents from './pages/Documents';
@@ -84,6 +85,7 @@ function App() {
           <Route path="ramadan" element={<Ramadan />} />
           <Route path="expenses" element={<Expenses />} />
           <Route path="debts" element={<Debts />} />
+          <Route path="investments" element={<Investments />} />
           <Route path="period" element={<PeriodTracker />} />
           <Route path="pregnancy" element={<PregnancyTracker />} />
           <Route path="documents" element={<Documents />} />

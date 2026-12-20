@@ -71,6 +71,16 @@ import {
   bnToEnDigits
 } from '../services/expenseService';
 import {
+  recordInvestment,
+  recordInvestmentReturn,
+  getInvestmentSummary,
+  findInvestmentByQuery,
+  buildInvestmentLoggedMessage,
+  buildInvestmentReturnMessage,
+  buildInvestmentSummaryMessage,
+  buildSingleInvestmentMessage
+} from '../services/investmentService';
+import {
   parseDebtInput,
   parseDebtWithAI,
   looksDebtRelated,
@@ -8600,6 +8610,78 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               });
               await sendMetaWhatsAppMessage(fromNumber, reply);
             }
+            break;
+          }
+
+          case 'log_investment': {
+            const rawAmount = Number(aiResponse.data?.amount);
+            const rawTitle = String(aiResponse.data?.title || '').trim();
+            const category = aiResponse.data?.category ? String(aiResponse.data.category) : undefined;
+            const notes = aiResponse.data?.notes ? String(aiResponse.data.notes).trim() : undefined;
+
+            if (rawTitle && !isNaN(rawAmount) && rawAmount > 0) {
+              const { investment, isTopUp } = await recordInvestment(user._id, rawTitle, rawAmount, {
+                category,
+                notes
+              });
+              const summary = await getInvestmentSummary(user._id);
+              const reply = buildInvestmentLoggedMessage(investment, isTopUp, summary);
+              await sendMetaWhatsAppMessage(fromNumber, reply);
+            } else {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                aiResponse.replyText || 'ইনভেস্টমেন্টের নাম ও টাকার পরিমাণ সঠিকভাবে বুঝতে পারিনি। যেমন: "দোকানে ৫০০০০ টাকা ইনভেস্ট করেছি"'
+              );
+            }
+            break;
+          }
+
+          case 'log_investment_return': {
+            const rawAmount = Number(aiResponse.data?.amount);
+            const rawTitle = String(aiResponse.data?.title || '').trim();
+            const note = aiResponse.data?.note ? String(aiResponse.data.note).trim() : undefined;
+
+            if (!isNaN(rawAmount) && rawAmount > 0) {
+              const updated = await recordInvestmentReturn(user._id, rawTitle, rawAmount, note);
+              if (updated) {
+                const summary = await getInvestmentSummary(user._id);
+                const reply = buildInvestmentReturnMessage(updated, rawAmount, summary);
+                await sendMetaWhatsAppMessage(fromNumber, reply);
+              } else {
+                const summary = await getInvestmentSummary(user._id);
+                let reply = `⚠️ "${rawTitle || 'এই'}" নামে কোনো চলমান ইনভেস্টমেন্ট পাওয়া যায়নি।`;
+                if (summary.items.length > 0) {
+                  reply += `\n\nআপনার সংরক্ষিত ইনভেস্টমেন্টসমূহ:\n`;
+                  summary.items.slice(0, 6).forEach((item: any, idx: number) => {
+                    reply += `${enToBnDigits(idx + 1)}. ${item.title}\n`;
+                  });
+                  reply += `\n💡 সঠিক নাম দিয়ে লিখুন, যেমন: "${summary.items[0].title} থেকে ১৫০০০ টাকা পাইছি"`;
+                } else {
+                  reply += `\n\n💡 আগে ইনভেস্টমেন্ট যোগ করুন, যেমন: "দোকানে ৫০০০০ টাকা ইনভেস্ট করেছি"`;
+                }
+                await sendMetaWhatsAppMessage(fromNumber, reply);
+              }
+            } else {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                aiResponse.replyText || 'প্রাপ্ত টাকার পরিমাণ বুঝতে পারিনি। যেমন: "দোকান থেকে ১৫০০০ টাকা পাইছি"'
+              );
+            }
+            break;
+          }
+
+          case 'investment_query': {
+            const rawQ = String(aiResponse.data?.searchQuery || '').trim();
+            const isAll = !rawQ || /^(?:সব|সকল|all|sob|shob|list|লিস্ট)$/i.test(rawQ);
+            if (!isAll) {
+              const single = await findInvestmentByQuery(user._id, rawQ);
+              if (single) {
+                await sendMetaWhatsAppMessage(fromNumber, buildSingleInvestmentMessage(single));
+                break;
+              }
+            }
+            const summary = await getInvestmentSummary(user._id);
+            await sendMetaWhatsAppMessage(fromNumber, buildInvestmentSummaryMessage(summary));
             break;
           }
 
