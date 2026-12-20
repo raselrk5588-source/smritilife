@@ -1207,6 +1207,36 @@ Possible actions:
 
 18. general_reply (for greetings, conversational questions, or help)
 
+19. log_expense:
+   When the user is logging or recording an expense, spending, shopping, purchase, bill payment, fare, food, or medicine cost with an amount.
+   Examples in Bengali/Banglish/English:
+   - "Raiyan er Shopping 7100 taka" -> action: "log_expense", data: { "title": "রাইয়ানের শপিং", "amount": 7100, "category": "shopping", "paymentMethod": "cash" }
+   - "Shopping khoroch 7000 taka" -> action: "log_expense", data: { "title": "শপিং খরচ", "amount": 7000, "category": "shopping", "paymentMethod": "cash" }
+   - "আজ রাইয়ানের জন্য জামা কিনলাম ১৫০০ টাকা" -> action: "log_expense", data: { "title": "রাইয়ানের জামা কেনাকাটা", "amount": 1500, "category": "shopping", "paymentMethod": "cash" }
+   - "বাজারে ৫০০ টাকা খরচ করেছি" -> action: "log_expense", data: { "title": "বাজার", "amount": 500, "category": "food", "paymentMethod": "cash" }
+   - "রিকশা ভাড়া ৬০ টাকা বিকাশে দিলাম" -> action: "log_expense", data: { "title": "রিকশা ভাড়া", "amount": 60, "category": "transport", "paymentMethod": "bkash" }
+   CRITICAL RULES:
+   - NEVER use "save_note" for expenses, shopping, purchases, or spending costs! ALWAYS use "log_expense".
+   - NEVER alter, round, misread, or hallucinate the user's numeric amount (e.g. 7100 MUST stay exact number 7100, NEVER 7600).
+   - Map "category" strictly to one of: "food" | "transport" | "health" | "bills" | "shopping" | "education" | "entertainment" | "other".
+   Fields in "data":
+   - "title": string (clean descriptive item title in Bengali/English)
+   - "amount": number (exact positive number from the user's message)
+   - "category": "food" | "transport" | "health" | "bills" | "shopping" | "education" | "entertainment" | "other"
+   - "paymentMethod"?: "cash" | "bkash" | "nagad" | "card" | "bank"
+   - "date"?: "YYYY-MM-DD" (optional, defaults to today)
+
+20. expense_query:
+   When the user asks to view, check, or summarize their expenses/spending.
+   Examples in Bengali/Banglish/English:
+   - "খরচে দেখাও এটা" / "আজ কত খরচ হলো" / "ajker khoroch" -> action: "expense_query", data: { "queryType": "daily" }
+   - "এই মাসে শপিং খরচ কত" -> action: "expense_query", data: { "queryType": "monthly", "category": "shopping" }
+   - "এই মাসের খরচ দেখাও" -> action: "expense_query", data: { "queryType": "monthly" }
+   Fields in "data":
+   - "queryType": "daily" | "monthly" | "range"
+   - "category"?: "food" | "transport" | "health" | "bills" | "shopping" | "education" | "entertainment" | "other"
+   - "filterItem"?: string
+
 ### STRICT RULES FOR UNCLEAR, AMBIGUOUS, OR UNRECOGNIZED INPUTS (MANDATORY):
 1. If the user's message is unclear, ambiguous, incomplete, gibberish, or does not clearly match any recognized intent (reminder, debt, wish, document, contact, location, note, greeting, prayer time):
    - DO NOT invent, assume, or guess an action!
@@ -1269,7 +1299,7 @@ OR for reminder:
 }
 
 ### MULTI-TASK / COMPOUND MESSAGES (CRITICAL):
-If the user's single message contains 2 or more distinct tasks/commands joined by ".", ",", "r", "ar", "আর", "এবং", "and", "tarpor" (for example: setting a reminder AND sending a WhatsApp message to someone, OR saving a note AND setting a reminder, OR two separate reminders):
+If the user's single message contains 2 or more distinct tasks/commands joined by ".", ",", "r", "ar", "আর", "এবং", "and", "tarpor" (for example: setting a reminder AND sending a WhatsApp message to someone, OR logging an expense ("log_expense") AND setting a reminder, OR saving a note AND setting a reminder, OR two separate reminders):
 - NEVER ignore or drop ANY of the tasks!
 - Return action: "multi_action" with an "actions" array containing each individual action object (using the exact schemas defined above, up to 5 actions).
 - Strip leading conjunctions ("r", "ar", "আর", "এবং", "and") from recipientName, title, etc. (e.g. "r bou k message daw" -> recipientName: "Bou").

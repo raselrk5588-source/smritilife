@@ -79,7 +79,7 @@ export const EXPENSE_CATEGORIES: CategoryInfo[] = [
     icon: '🛍️',
     keywords: [
       'জামা', 'কাপড়', 'জুতা', 'জুতো', 'প্যান্ট', 'শার্ট', 'পাঞ্জাবি', 'ব্যাগ', 'কসমেটিকস', 'শপিং', 'ড্রেস',
-      'টি-শার্ট', 'ঘড়ি', 'shopping', 'cloth', 'shirt', 'pant', 'shoes', 'cosmetics', 'watch', 'jama', 'kapor',
+      'টি-শার্ট', 'ঘড়ি', 'কেনাকাটা', 'কিনেছি', 'shopping', 'shoping', 'shooping', 'kenakata', 'cloth', 'shirt', 'pant', 'shoes', 'cosmetics', 'watch', 'jama', 'kapor',
       'juta', 'juto', 'panjabi', 'bag', 'dress', 'tshirt', 't-shirt', 'ghori', 'shari', 'saree'
     ]
   },
@@ -964,7 +964,7 @@ export const parseExpenseInput = (text: string, referenceDate: Date = new Date()
   const targetText = (textWithoutDate || clean).replace(/[.।!]+$/g, '').trim();
 
   // Do not treat phone numbers, NID, or time expressions as expense amounts
-  if (/(?:\+?88)?01[3-9]\d{8}/.test(targetText) || /(?:টায়|টায়|মিনিট|ঘণ্টা|ঘন্টা|সেকেন্ড|am|pm|মনে\s*করিয়ে|রিমাইন্ডার|reminder|অ্যালার্ম|alarm)/i.test(targetText)) {
+  if (/(?:\+?88)?01[3-9]\d{8}/.test(targetText) || /(?:টায়|টায়|মিনিট|ঘণ্টা|ঘন্টা|সেকেন্ড|মনে\s*করিয়ে|রিমাইন্ডার|অ্যালার্ম)/i.test(targetText) || /\d\s*(?:am|pm)\b/i.test(targetText) || /\b(?:reminder|alarm)\b/i.test(targetText)) {
     return null;
   }
 
@@ -975,7 +975,7 @@ export const parseExpenseInput = (text: string, referenceDate: Date = new Date()
   );
   if (p1 && p1[1].trim().length >= 2) {
     const rawTitle = p1[1].trim();
-    if (!/কখন|সময়|time|বাকি|তারিখ|date|ঘণ্টা|মিনিট|দিন|alarm|অ্যালার্ম|নম্বর|নাম্বার|number|phone|ফোন|পাসওয়ার্ড|password|পিন|pin|রক্ত|blood/i.test(rawTitle)) {
+    if (!/কখন|সময়|বাকি|তারিখ|ঘণ্টা|মিনিট|দিন|অ্যালার্ম|নম্বর|নাম্বার|ফোন|পাসওয়ার্ড|পিন|রক্ত/i.test(rawTitle) && !/\b(?:time|date|alarm|number|phone|password|pin|blood)\b/i.test(rawTitle)) {
       const amount = parseFloat(bnToEnDigits(p1[2]));
       if (!isNaN(amount) && amount > 0 && amount <= 10000000) {
         return {
@@ -1041,10 +1041,13 @@ export const recordExpense = async (
   amount: number,
   paymentMethod: string = 'cash',
   date: Date = new Date(),
-  notes?: string
+  notes?: string,
+  explicitCategory?: string
 ) => {
   const normalizedTitle = toBanglaExpenseTitle(title) || title;
-  const cat = detectExpenseCategory(`${title} ${normalizedTitle}`);
+  const cat = explicitCategory
+    ? getExpenseCategoryById(explicitCategory, `${title} ${normalizedTitle}`)
+    : detectExpenseCategory(`${title} ${normalizedTitle}`);
   const finalNotes = notes || (normalizedTitle !== title ? title : undefined);
   const expense = await Expense.create({
     userId,

@@ -48,6 +48,7 @@ import {
   getExpenseSummaryForMonth,
   getExpenseSummaryForRange,
   detectExpenseCategory,
+  getExpenseCategoryById,
   buildExpenseLoggedMessage,
   buildDailyExpenseQueryMessage,
   buildMonthlyExpenseQueryMessage,
@@ -8475,6 +8476,129 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                 fromNumber,
                 `👤 দুঃখিত${salutation}, "${query}" নামে কোনো কন্ট্যাক্ট বা ফোন নম্বর স্মৃতিতে নিবন্ধিত নেই।\n\n💡 সেভ করতে লিখুন: "${query}-এর নাম্বার: 01XXXXXXXXX"`
               );
+            }
+            break;
+          }
+
+          case 'log_expense': {
+            const rawAmount = Number(aiResponse.data?.amount);
+            const rawTitle = String(aiResponse.data?.title || '').trim();
+            const categoryId = aiResponse.data?.category ? String(aiResponse.data.category) : undefined;
+            const paymentMethod = String(aiResponse.data?.paymentMethod || 'cash');
+            const rawDateStr = String(aiResponse.data?.date || '').trim();
+            const expDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDateStr)
+              ? new Date(`${rawDateStr}T12:00:00.000+06:00`)
+              : new Date();
+            const dateLabelBn = /^\d{4}-\d{2}-\d{2}$/.test(rawDateStr) && rawDateStr !== new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
+              ? expDate.toLocaleDateString('bn-BD', { day: 'numeric', month: 'short', timeZone: 'Asia/Dhaka' })
+              : 'আজকের';
+
+            if (rawTitle && !isNaN(rawAmount) && rawAmount > 0) {
+              userReminderListContext.delete(user._id.toString());
+              const saved = await recordExpense(user._id, rawTitle, rawAmount, paymentMethod, expDate, undefined, categoryId);
+              const dSummary = await getExpenseSummaryForDate(user._id, expDate, dateLabelBn);
+              userExpenseContext.set(user._id.toString(), {
+                targetDate: expDate,
+                dateLabelBn: dSummary.dateLabelBn || dateLabelBn,
+                expenses: dSummary.dateExpenses.map(e => ({ id: e._id.toString(), title: e.title, amount: e.amount })),
+                expiresAt: Date.now() + 15 * 60 * 1000
+              });
+              const cat = getExpenseCategoryById(saved.category, saved.title);
+              const reply = buildExpenseLoggedMessage(
+                saved.title,
+                saved.amount,
+                cat,
+                dSummary.dateTotal,
+                dSummary.monthTotal,
+                dSummary.dateLabelBn || dateLabelBn
+              );
+              await sendMetaWhatsAppMessage(fromNumber, reply);
+            } else {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                aiResponse.replyText || 'খরচের বিবরণ ও টাকার পরিমাণ সঠিকভাবে বুঝতে পারিনি। যেমন: "রাইয়ানের শপিং ৭১০০ টাকা"'
+              );
+            }
+            break;
+          }
+
+          case 'expense_query': {
+            const queryType = String(aiResponse.data?.queryType || 'daily').toLowerCase();
+            const filterItem = aiResponse.data?.filterItem ? String(aiResponse.data.filterItem).trim() : undefined;
+            const filterCategory = aiResponse.data?.category ? String(aiResponse.data.category).trim().toLowerCase() : undefined;
+            const isItemFiltered = !!(filterItem || filterCategory);
+            const filterCatInfo = filterCategory ? getExpenseCategoryById(filterCategory, filterItem || '') : undefined;
+            const filterLabelBn = filterItem || filterCatInfo?.nameBn || 'খরচ';
+            const filterIcon = filterCatInfo?.icon || '💰';
+
+            if (queryType === 'monthly') {
+              const nowDhaka = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+              const [year, month] = nowDhaka.split('-').map(Number);
+              const periodLabel = 'এই মাসের';
+              const mSummary = await getExpenseSummaryForMonth(user._id, year, month, periodLabel);
+              let reply = '';
+              if (isItemFiltered) {
+                const matching = filterExpensesByKeyword(mSummary.monthExpenses, filterItem, filterCategory);
+                const filteredTotal = matching.reduce((sum, item) => sum + item.amount, 0);
+                reply = buildFilteredExpenseQueryMessage(
+                  mSummary.monthExpenses,
+                  matching,
+                  filteredTotal,
+                  mSummary.monthTotal,
+                  filterLabelBn,
+                  periodLabel,
+                  filterIcon
+                );
+              } else {
+                reply = buildMonthlyExpenseQueryMessage(
+                  mSummary.monthTotal,
+                  mSummary.monthCount,
+                  mSummary.categoryBreakdown,
+                  periodLabel,
+                  mSummary.monthExpenses
+                );
+              }
+              if (mSummary.monthExpenses.length > 0) {
+                userExpenseContext.set(user._id.toString(), {
+                  targetDate: mSummary.monthExpenses[0].date,
+                  dateLabelBn: periodLabel,
+                  expenses: mSummary.monthExpenses.map(e => ({ id: e._id.toString(), title: e.title, amount: e.amount })),
+                  expiresAt: Date.now() + 15 * 60 * 1000
+                });
+              }
+              await sendMetaWhatsAppMessage(fromNumber, reply);
+            } else {
+              const targetDate = new Date();
+              const dateLabel = 'আজকের';
+              const dSummary = await getExpenseSummaryForDate(user._id, targetDate, dateLabel);
+              let reply = '';
+              if (isItemFiltered) {
+                const matching = filterExpensesByKeyword(dSummary.dateExpenses, filterItem, filterCategory);
+                const filteredTotal = matching.reduce((sum, item) => sum + item.amount, 0);
+                reply = buildFilteredExpenseQueryMessage(
+                  dSummary.dateExpenses,
+                  matching,
+                  filteredTotal,
+                  dSummary.dateTotal,
+                  filterLabelBn,
+                  dateLabel,
+                  filterIcon
+                );
+              } else {
+                reply = buildDailyExpenseQueryMessage(
+                  dSummary.dateExpenses,
+                  dSummary.dateTotal,
+                  dSummary.monthTotal,
+                  dSummary.dateLabelBn
+                );
+              }
+              userExpenseContext.set(user._id.toString(), {
+                targetDate,
+                dateLabelBn: dSummary.dateLabelBn || dateLabel,
+                expenses: dSummary.dateExpenses.map(e => ({ id: e._id.toString(), title: e.title, amount: e.amount })),
+                expiresAt: Date.now() + 15 * 60 * 1000
+              });
+              await sendMetaWhatsAppMessage(fromNumber, reply);
             }
             break;
           }
