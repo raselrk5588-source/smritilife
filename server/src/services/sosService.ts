@@ -149,7 +149,7 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
 
   // Dispatch WhatsApp alerts AND AwajDigital SOS Voice Calls in parallel for minimum latency!
   const sosTemplateName = process.env.WHATSAPP_SOS_TEMPLATE_NAME || 'smriti_sos_emergency';
-  const sosTemplateLang = process.env.WHATSAPP_SOS_TEMPLATE_LANG || 'bn';
+  const sosTemplateLang = process.env.WHATSAPP_SOS_TEMPLATE_LANG || 'en';
   const sosHeaderImageUrl =
     (process.env.WHATSAPP_SOS_HEADER_IMAGE_URL || 'https://smritilife.com/robot-icon.png').trim();
 
