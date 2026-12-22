@@ -2414,3 +2414,133 @@ Remember to return ONLY the raw JSON object.`;
   }
 };
 
+export type WhatsAppGeminiRoute =
+  | 'general_ai'
+  | 'expense'
+  | 'debt'
+  | 'investment'
+  | 'medicine_course'
+  | 'medicine_inquiry'
+  | 'medicine_delete'
+  | 'meeting'
+  | 'period'
+  | 'pregnancy'
+  | 'ramadan'
+  | 'document_manage'
+  | 'document_export'
+  | 'image_resize'
+  | 'feature_guide'
+  | 'honorific';
+
+const VALID_WHATSAPP_ROUTES = new Set<WhatsAppGeminiRoute>([
+  'general_ai',
+  'expense',
+  'debt',
+  'investment',
+  'medicine_course',
+  'medicine_inquiry',
+  'medicine_delete',
+  'meeting',
+  'period',
+  'pregnancy',
+  'ramadan',
+  'document_manage',
+  'document_export',
+  'image_resize',
+  'feature_guide',
+  'honorific'
+]);
+
+/**
+ * Gemini-First Master Intent Router for WhatsApp.
+ * Reads EVERY natural-language message BEFORE any specialized regex handler can touch it.
+ * Returns null only if Gemini API is unavailable/errors (safe fallback).
+ */
+export const classifyWhatsAppIntentWithGemini = async (
+  userMessage: string
+): Promise<WhatsAppGeminiRoute | null> => {
+  const cleanMsg = (userMessage || '').trim();
+  if (!cleanMsg) return null;
+
+  try {
+    let apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      try {
+        const settings = await SystemSettings.findOne().lean();
+        apiKey = (settings as any)?.geminiApiKey;
+      } catch {}
+    }
+    if (!apiKey) return null;
+
+    const prompt = `You are the master intent router for Smriti Life (a Bengali/Banglish/English personal assistant on WhatsApp).
+Read the user's message and classify it into EXACTLY ONE route so the right handler processes it.
+
+User message:
+"""
+${cleanMsg}
+"""
+
+Allowed routes:
+- "general_ai": DEFAULT for ALL ordinary reminders (including one-time reminders like "Osudh nite hobe aj rat 8 tay mone koriye dio", wake-up alarms, calls, tasks), notes, wishes/birthday cards, contacts, locations, searching/fetching a single saved document ("আমার এনআইডি দাও"), greetings, general chat/questions, AND ALL multi-task/compound messages (2+ tasks in one message, e.g. reminder + send message to someone)!
+- "expense": logging, querying, editing, or deleting daily spending/expenses/shopping costs ("Raiyan er Shopping 7100 taka", "আজকের খরচ কত", "বাজার ৫০০ টাকা"). NOT investments, NOT debts!
+- "debt": personal loans/borrowing/lending/baki/udhar/paona/dena/settlement ("রনিকে ৫০০ টাকা ধার দিয়েছি", "কার কাছে কত পাবো").
+- "investment": investing capital, receiving investment returns/profits, or asking investment profit/loss ("দোকানে ৫০০০০ টাকা ইনভেস্ট করেছি", "ব্যবসা থেকে ১৫০০০ টাকা পাইছি", "ইনভেস্টমেন্টে কত লাভ হয়েছে").
+- "medicine_course": ONLY genuine medical prescriptions or multi-day medicine dosage courses with specific drug names/dosage/duration ("Napa 1+0+1 7 din", "Neofloxin 1 camos sokal rat 10 din"). NEVER simple one-time reminders like "Osudh nite hobe aj rat 8 tay mone koriye dio" (those MUST be "general_ai")!
+- "medicine_inquiry": asking about active medicine courses or remaining days ("নাপা কয়দিন খাব", "আমার কি কি ওষুধ চলছে").
+- "medicine_delete": deleting a medicine reminder ("নাপা রিমাইন্ডার ডিলিট করো", "ওষুধের রিমাইন্ডার মুছে দাও").
+- "meeting": creating, cancelling, or rescheduling a formal meeting with participants/time ("কাল ২টায় মিটিং রনির সাথে", "২টার মিটিং বাতিল করো").
+- "period": menstrual period / cycle tracking ("আমার পিরিয়ড আজ শুরু হয়েছে", "পরের পিরিয়ড কবে").
+- "pregnancy": pregnancy / maternity / baby kick / due date tracking ("আমি ৬ সপ্তাহের প্রেগন্যান্ট", "বেবি কিক কাউন্ট").
+- "ramadan": prayer times, sehri/iftar time, Islamic dua, or setting district for prayer schedule ("আজকের নামাজের সময়", "ইফতার কয়টায়", "আমার জেলা চট্টগ্রাম").
+- "document_manage": listing ALL saved vault files, renaming a saved file, or deleting a saved document ("আমার ফাইলগুলো দেখাও", "ফাইল ডিলিট করো", "ফাইলের নাম পরিবর্তন করো").
+- "document_export": converting text/note/file into PDF, Word (.docx), or TXT ("এটা pdf করে দাও", "word বানিয়ে দাও").
+- "image_resize": resizing a recently uploaded photo ("pp size kore daw", "300x300 px").
+- "feature_guide": asking how to use a specific Smriti Life feature ("খরচ হিসাব কীভাবে রাখব", "SOS কীভাবে কাজ করে").
+- "honorific": explicitly asking to change how the bot addresses them ("আমাকে চিফ বলে ডাকো", "আমাকে স্যার বলবা").
+
+Return RAW JSON ONLY:
+{"route":"general_ai"}`;
+
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const candidateModels = [
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3-flash-preview'
+    ];
+
+    for (const modelName of candidateModels) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          generationConfig: {
+            temperature: 0,
+            maxOutputTokens: 128,
+            responseMimeType: 'application/json'
+          }
+        });
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`Router timeout ${modelName}`)), 6000)
+        );
+        const result: any = await Promise.race([
+          model.generateContent(prompt),
+          timeoutPromise
+        ]);
+        const rawText = result.response.text().trim();
+        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+        const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawText);
+        const route = String(parsed?.route || '').trim() as WhatsAppGeminiRoute;
+        if (VALID_WHATSAPP_ROUTES.has(route)) {
+          console.log(`[GeminiRouter] "${cleanMsg.slice(0, 80)}" -> ${route} (${modelName})`);
+          return route;
+        }
+      } catch (err: any) {
+        console.warn(`[GeminiRouter] ${modelName} failed:`, err?.message || err);
+      }
+    }
+    return null;
+  } catch (err: any) {
+    console.warn('[GeminiRouter] Exception:', err?.message || err);
+    return null;
+  }
+};
+

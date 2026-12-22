@@ -20,7 +20,7 @@ import Expense from '../models/Expense';
 import { checkUserAccess, normalizeMobile } from '../utils/subscriptionHelper';
 import { getMaintenanceStatus, updateMaintenanceCache } from '../services/maintenanceService';
 import { triggerSosAlert, updateEmergencyProfile, resolveSosAlert, acknowledgeSosContactResponse } from '../services/sosService';
-import { analyzeMessage, analyzeAudioMessage, transcribeAudioMessage, formatTime12Hour, parseBengaliTime, parseRelativeDate, matchRelativeDuration, cleanPersonName, hasExplicitDateOrDay, invalidateRulesCache, getLastUserTurn } from '../services/aiWhatsAppService';
+import { analyzeMessage, analyzeAudioMessage, transcribeAudioMessage, classifyWhatsAppIntentWithGemini, WhatsAppGeminiRoute, formatTime12Hour, parseBengaliTime, parseRelativeDate, matchRelativeDuration, cleanPersonName, hasExplicitDateOrDay, invalidateRulesCache, getLastUserTurn } from '../services/aiWhatsAppService';
 import { searchReminders, formatReminderMatchMessage, formatMultipleRemindersMessage } from '../services/memoryRetrievalService';
 import { deliverWishCard, getOccasionImageUrl, getOccasionTitle, consumeTemplateFallback } from '../services/wishDeliveryService';
 import ErrorLog from '../models/ErrorLog';
@@ -3459,11 +3459,41 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
+        // =========================================================================
+        // GEMINI-FIRST MASTER INTENT ROUTER
+        // Every natural-language message is read by Gemini BEFORE any specialized
+        // pre-handler regex (medicine, expense, debt, document, ramadan, meeting,
+        // period, pregnancy, etc.) can touch it!
+        // =========================================================================
+        const isExplicitSlashCmd = /^\/(?:teach|train|rule|rules|listrules|unlearn|removerule|delete_rule|docs|files|reminders?|notes?|start|help|otp|code)\b/i.test(cleanText);
+        const activeRemStateForRouter = userReminderState.get(user._id.toString());
+        const activeWishForRouter = userWishState.get(user._id.toString());
+        const activeMedForRouter = userPendingMedicineState.get(user._id.toString());
+        const activeDocSelForRouter = userDocSelectPendingState.get(fromNumber);
+        const activeTxtPdfForRouter = userTextToPdfPendingState.get(fromNumber);
+        const activeRemEditForRouter = userReminderEditState.get(fromNumber);
+        const hasActivePendingState =
+          Boolean(activeRemStateForRouter && activeRemStateForRouter.expiresAt > Date.now() && activeRemStateForRouter.waitingForTime) ||
+          Boolean(activeWishForRouter && activeWishForRouter.expiresAt > Date.now() && activeWishForRouter.waitingForName) ||
+          Boolean(activeMedForRouter && activeMedForRouter.expiresAt > Date.now()) ||
+          Boolean(activeDocSelForRouter && activeDocSelForRouter.expiresAt > Date.now()) ||
+          Boolean(activeTxtPdfForRouter && activeTxtPdfForRouter.expiresAt > Date.now()) ||
+          Boolean(activeRemEditForRouter && activeRemEditForRouter.expiresAt > Date.now());
+
+        let geminiRoute: WhatsAppGeminiRoute | null = null;
+        if (!buttonId && !isExplicitSlashCmd && !hasActivePendingState && cleanText.trim().length > 0) {
+          geminiRoute = await classifyWhatsAppIntentWithGemini(cleanText);
+        }
+        const allowRoute = (target: WhatsAppGeminiRoute): boolean =>
+          geminiRoute === null || geminiRoute === target;
+
         // --- STEP 0D: Handle Image Resize, Document Export (PDF / Word / TXT), Retrieval, Deletion & Modification ---
-        const userDocsCount = await UserDocument.countDocuments({ userId: user._id });
+        const userDocsCount = (allowRoute('document_manage') || allowRoute('document_export'))
+          ? await UserDocument.countDocuments({ userId: user._id })
+          : 0;
 
         // STEP 0D-A: Direct Image Resize command (e.g. "pp size kore daw", "300x300 px", "stamp size 100kb")
-        const directResizeIntent = detectImageResizeIntent(cleanText);
+        const directResizeIntent = allowRoute('image_resize') ? detectImageResizeIntent(cleanText) : null;
         if (directResizeIntent) {
           const salutation = user.honorific ? ` ${user.honorific}` : '';
           const cachedMedia = userLastMediaContext.get(fromNumber);
@@ -3488,7 +3518,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
-        if (isGenericResizePrompt(cleanText)) {
+        if (allowRoute('image_resize') && isGenericResizePrompt(cleanText)) {
           const salutation = user.honorific ? ` ${user.honorific}` : '';
           await sendMetaWhatsAppMessage(
             fromNumber,
@@ -3498,8 +3528,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // STEP 0D-0: Universal Text / Note / File / Multi-Image -> PDF, Word (.docx), TXT Export (runs BEFORE delete/rename so long pasted text never misfires)
-        const multiImagePdfIntent = detectMultiImagePdfIntent(cleanText);
-        const docExportIntent = detectDocumentExportIntent(cleanText);
+        const multiImagePdfIntent = allowRoute('document_export') ? detectMultiImagePdfIntent(cleanText) : { isMultiImagePdf: false, isNidOrCard: false };
+        const docExportIntent = allowRoute('document_export') ? detectDocumentExportIntent(cleanText) : null;
         if (
           (multiImagePdfIntent.isMultiImagePdf || (docExportIntent && docExportIntent.targets.includes('pdf'))) &&
           cleanText.length < 160
@@ -3674,7 +3704,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           /(?:file|doc|document|prescription|report|নাম|name|ফাইল|ডকুমেন্ট|প্রেসক্রিপশন|রিপোর্ট|টাইটেল|title)/i.test(cleanText);
 
         // STEP 0D-1: Document Deletion Handler ("delete kor unayes doctor prescription", "প্রেসক্রিপশন ডিলিট করো", "ফাইল ডিলিট করো")
-        if (userDocsCount > 0 && isDeleteIntent && isDocTarget) {
+        if (allowRoute('document_manage') && userDocsCount > 0 && isDeleteIntent && isDocTarget) {
           console.log(`[WhatsAppDoc] Document Delete intent detected: "${cleanText}"`);
           let docToDelete: any = null;
 
@@ -3746,7 +3776,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // STEP 0D-2: Document Rename / Modify Handler ("Unayed hoye geche ayta update kore unayes koro", "modify korte bolechi file name ... thek unayes doctors prescription hobe")
-        if (userDocsCount > 0 && isDocUpdateIntent) {
+        if (allowRoute('document_manage') && userDocsCount > 0 && isDocUpdateIntent) {
           console.log(`[WhatsAppDoc] Document Rename/Modify intent detected: "${cleanText}"`);
           let targetDoc: any = null;
 
@@ -3797,7 +3827,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           /(?:আমার|amr|amar)?\s*(?:কি\s*কি|কী\s*কী|কোন\s*কোন|সব|সকল|list)\s*(?:ফাইল|ডকুমেন্ট|ডকুমেন্টস|কাগজ|কাগজপত্র|প্রেসক্রিপশন|রিপোর্ট|file|files|doc|docs|document|documents)\s*(?:গুলো|গুলা)?\s*(?:আছে|দেখাও|দেখান|দাও|দিন|বলো|লিস্ট|list|সব\s*দেখাও)?/i.test(cleanText) ||
           /(?:আমার|amr|amar)\s*(?:ফাইল|ডকুমেন্ট|ডকুমেন্টস|কাগজপত্র|file|files|document|documents)(?:গুলো|গুলা)?\s*(?:দেখাও|দেখান|দাও|দিন|লিস্ট|list|দেখতে\s*চাই)/i.test(cleanText);
 
-        if (isDocListQuery) {
+        if ((allowRoute('document_manage') || /^\/(?:docs|files)\b/i.test(cleanText)) && isDocListQuery) {
           const docs = await UserDocument.find({ userId: user._id })
             .select('-fileData')
             .sort({ createdAt: -1 })
@@ -3820,7 +3850,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         const isMedDeleteIntent = /(?:delete|remove|del|ডিলিট|মুছে|মুছ|বাতিল|cancel|ক্যান্সেল|ফেলে|বাদ)\b/i.test(cleanText);
         const hasMedWord = /(?:medecin|medicine|মেডিসিন|ওষুধ|ঔষধ|osud|osudh|ousodh|ট্যাবলেট|tablet)/i.test(cleanText);
 
-        if (isMedDeleteIntent) {
+        if (allowRoute('medicine_delete') && isMedDeleteIntent) {
           const userMedReminders = await Reminder.find({ userId: user._id, category: 'medicine' });
           if (userMedReminders.length > 0) {
             // Cancel any pending medicine confirmation
@@ -3893,14 +3923,18 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // --- STEP 0E.1: Handle Medicine Duration / Remaining Days Inquiry ("নাপা কয়দিন খাব", "pana koi din ache", "khabo r koto din") ---
-        const medicineAnswer = await handleMedicineInquiry(user._id, cleanText, user.honorific);
+        const medicineAnswer = allowRoute('medicine_inquiry')
+          ? await handleMedicineInquiry(user._id, cleanText, user.honorific)
+          : null;
         if (medicineAnswer) {
           await sendMetaWhatsAppMessage(fromNumber, medicineAnswer);
           return;
         }
 
         // --- STEP 0E.2: Handle Medicine Course Reminder ("নাপা সকাল দুপুর রাত ৭ দিন", "সেক্লো সকাল রাত খাবারের আগে ৭ দিন") ---
-        const medParseResult = await parseMedicinePrescriptionText(cleanText);
+        const medParseResult = allowRoute('medicine_course')
+          ? await parseMedicinePrescriptionText(cleanText)
+          : null;
         if (medParseResult && medParseResult.medicines.length > 0) {
           if (medParseResult.hasStartDate && medParseResult.startDate) {
             const result = await createMedicineRemindersFromPending(user._id, medParseResult.medicines, medParseResult.startDate);
@@ -4773,7 +4807,9 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // --- STEP 2.8: Handle User Honorific/Salutation (Explicit Change or Initial Onboarding) ---
-        const selectedTitle = extractHonorificChoice(cleanText, !!user.honorific);
+        const selectedTitle = (allowRoute('honorific') || !user.honorific)
+          ? extractHonorificChoice(cleanText, !!user.honorific)
+          : null;
         if (selectedTitle) {
           user.honorific = selectedTitle;
           await user.save();
@@ -4812,7 +4848,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           }
         }
 
-        // --- STEP 2.8: Ramadan & Islamic Fast-Path (0 Cost, Instant Response) ---
+        // --- STEP 2.8: Ramadan & Islamic Fast-Path (Gated by Gemini Router) ---
+        if (allowRoute('ramadan')) {
         // 1. District Setup / Update
         const districtMatch = cleanText.match(/(?:আমার\s*জেলা|জেলা|district|location|লোকেশন|আমি\s*আছি|ami\s*achi|বাসা)\s*[:=]?\s*([a-zA-Z\u0980-\u09FF\s]+)/i);
         if (districtMatch && districtMatch[1] && districtMatch[1].trim().length >= 3 && !/কখন|সময়|time|কবে|আজ|কাল/i.test(districtMatch[1])) {
@@ -5253,9 +5290,10 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           );
           return;
         }
+        } // end allowRoute('ramadan')
 
         // --- STEP 2.84: Feature Guides & How-To Inquiries ---
-        const featureGuideReply = detectFeatureGuide(cleanText, user.honorific);
+        const featureGuideReply = allowRoute('feature_guide') ? detectFeatureGuide(cleanText, user.honorific) : null;
         if (featureGuideReply) {
           await sendMetaWhatsAppMessage(
             fromNumber,
@@ -5265,7 +5303,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // --- STEP 2.85: Pregnancy & Maternity Care Tracker (check before Period so "LMP / শেষ পিরিয়ড দিয়ে প্রেগন্যান্সি" routes cleanly) ---
-        if (looksPregnancyRelated(cleanText)) {
+        if (allowRoute('pregnancy') && looksPregnancyRelated(cleanText)) {
           const pregnancyReply = await handleWhatsAppPregnancyCommand(user._id, cleanText, user.honorific);
           if (pregnancyReply) {
             await sendMetaWhatsAppMessage(
@@ -5277,7 +5315,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         }
 
         // --- STEP 2.86: Period & Cycle Day Count Tracker ---
-        if (looksPeriodRelated(cleanText)) {
+        if (allowRoute('period') && looksPeriodRelated(cleanText)) {
           const periodReply = await handleWhatsAppPeriodCommand(user._id, cleanText);
           if (periodReply) {
             await sendMetaWhatsAppMessage(
@@ -5290,7 +5328,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
 
         // --- STEP 2.9: Udhar / Debt Tracker (AI-Powered + Fast Regex Fallback) ---
         const isReminderAction = /মনে\s*করিয়ে|ডাকবে|তুলে\s*দিও|wake\s*me|অ্যালার্ম|alarm/i.test(cleanText);
-        if (!isReminderAction && looksDebtRelated(cleanText)) {
+        if (!isReminderAction && allowRoute('debt') && looksDebtRelated(cleanText)) {
           let parsedDebt: ParsedDebt | null = await parseDebtWithAI(cleanText, user._id);
           if (parsedDebt && parsedDebt.notes === '__NOT_DEBT__') {
             parsedDebt = null;
@@ -5400,9 +5438,9 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           }
         }
 
-        // --- STEP 2.10: Daily Expense Tracker Fast-Path (0 Cost, Instant Response) ---
+        // --- STEP 2.10: Daily Expense Tracker (Gated by Gemini Router) ---
         // Allow expense commands, queries and deletions (yesterday, day before yesterday, specific dates like '10 oct', months)
-        if (!isReminderAction) {
+        if (!isReminderAction && allowRoute('expense')) {
           // 2.10A: Expense Deletion Handling (Explicit expense delete, Active expense context delete, or Direct item delete)
           const hasDeleteVerb = /(?:ডিলিট|মুছে|মুছ|বাদ|ফেলে|ফেলো|ফেল|সরাই|সরায়|সরিয়ে|সরাও|কেটে|বাতিল|ক্লিয়ার|লাগবে\s*না|দরকার\s*(?:নাই|নেই)|\b(?:delete|dlt|del|remove|remv|cancel|clear|muche|mucho|muco|muce|felo|fele|fela|bad|baad|sorai|shorai|soriye|shoriye|sorao|shorao|kete|lagbe\s*na|lagbena|dorkar\s*(?:nai|nei))\b)/i.test(cleanText);
           const hasExplicitReminder = /(?:রিমাইন্ডার|reminder|অ্যালার্ম|alarm|সেহরি|সাহরি|রোজা)/i.test(cleanText);
@@ -5838,8 +5876,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           }
         }
 
-        // --- STEP 2.9: Meeting Management Handler (Create, Cancel, Reschedule) ---
-        const meetingIntent = parseMeetingIntent(cleanText);
+        // --- STEP 2.9: Meeting Management Handler (Gated by Gemini Router) ---
+        const meetingIntent = allowRoute('meeting') ? parseMeetingIntent(cleanText) : { isMeeting: false } as any;
 
         if (meetingIntent.isMeeting) {
           // Case A: Meeting Cancellation ("dupur 2 tar meeting cancle ba aj korbo na", "২টার মিটিং বাতিল করো", "আজকের মিটিং ক্যানসেল")
