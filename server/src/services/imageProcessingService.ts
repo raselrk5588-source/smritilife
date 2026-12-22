@@ -508,7 +508,7 @@ Return ONLY valid JSON:
 where head_box uses normalized 0 to 1000 coordinates (0 = top/left, 1000 = bottom/right) tightly enclosing ONLY the person's head (top of hair to bottom of chin, ear to ear). If no person is clearly visible, set "hasPerson": false.`;
 
   const genAI = new GoogleGenerativeAI(apiKey);
-  const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview'];
 
   for (const modelName of modelCandidates) {
     try {
@@ -817,7 +817,7 @@ Return ONLY valid JSON:
   };
 
   const genAI = new GoogleGenerativeAI(apiKey);
-  const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview'];
 
   for (const modelName of modelCandidates) {
     try {

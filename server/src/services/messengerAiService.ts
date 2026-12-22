@@ -150,8 +150,8 @@ If customer is just chatting or asking questions, omit "orderAction" or set it t
 
   const candidateModels = [
     'gemini-3.5-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-3.5-flash'
+    'gemini-3.5-flash',
+    'gemini-3-flash-preview'
   ];
 
   for (const modelName of candidateModels) {

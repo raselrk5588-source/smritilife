@@ -739,14 +739,38 @@ export async function parseMedicinePrescriptionText(text: string): Promise<{
     return null;
   }
 
-  const hasMedKeyword = /(?:ওষুধ|ঔষধ|মেডিসিন|tablet|medicine|capsule|ট্যাবলেট|ক্যাপসুল|ডাক্তার|প্রেসক্রিপশন|osudh|osud|ousodh|ousud|oshudh|oshud|নাপা|napa|প্যারাসিটামল|paracetamol|সেক্লো|seclo|অ্যান্টাসিড|antacid|গ্যাস্ট্রিক|গ্যাস|gas|gastric|ফ্ল্যাজিল|flagyl|অ্যামোক্সিসিলিন|amoxicillin|এজিথ্রোমাইসিন|azithromycin|ম্যাক্সপ্রো|maxpro|সারজেল|sergel|প্যানটনিক|pantonic|প্যানটোপ্রাজল|pantoprazole|অমিপ্রাজল|omeprazole|মন্টিন|montene|মোন্টাস|montas|হিস্টাসিন|histasin|ফেভেক্স|fexofenadine|ফেক্সো|ক্যালসিয়াম|calcium|ভিটামিন|vitamin|প্রেসার|ডায়াবেটিস|ইনসুলিন|সিরাপ|syrup|neofloxin|zis|enterogermina|cefixime|alastrol|ebat|ebastine|torax|ace|h\+)/i.test(lower);
-  
-  const hasDosagePattern = /(?:১\+১\+১|1\+1\+1|১\+০\+১|1\+0\+1|০\+১\+১|0\+1\+1|১\+০\+০|1\+0\+0|০\+০\+১|0\+0\+1|\b[১-৩1-3]\s*বেলা\b|\b[১-৩1-3]\s*bela\b|\b[১-৩1-3]\s*bar\b|\b[১-৩1-3]\s*times\b|সকাল|দুপুর|রাত|sokal|dupur|rat|shokal|raat|bikele?|সন্ধ্যা|camos|চামচ|spoon|tablets?|টা\s*kore|capsules?|ড্রপ|drops?)/i.test(lower);
-  
+  const hasSpecificDrugName = /(?:নাপা|napa|প্যারাসিটামল|paracetamol|সেক্লো|seclo|অ্যান্টাসিড|antacid|ফ্ল্যাজিল|flagyl|অ্যামোক্সিসিলিন|amoxicillin|এজিথ্রোমাইসিন|azithromycin|ম্যাক্সপ্রো|maxpro|সারজেল|sergel|প্যানটনিক|pantonic|প্যানটোপ্রাজল|pantoprazole|অমিপ্রাজল|omeprazole|মন্টিন|montene|মোন্টাস|montas|হিস্টাসিন|histasin|ফেভেক্স|fexofenadine|ফেক্সো|ক্যালসিয়াম|calcium|ভিটামিন|vitamin|ইনসুলিন|insulin|neofloxin|zis|enterogermina|cefixime|alastrol|ebat|ebastine|torax|\bace\b|h\+)/i.test(lower);
+
+  const hasMedKeyword = hasSpecificDrugName || /(?:ওষুধ|ঔষধ|মেডিসিন|tablet|medicine|capsule|ট্যাবলেট|ক্যাপসুল|ডাক্তার|প্রেসক্রিপশন|osudh|osud|ousodh|ousud|oshudh|oshud|গ্যাস্ট্রিক|গ্যাস|gas|gastric|প্রেসার|ডায়াবেটিস|সিরাপ|syrup)/i.test(lower);
+
+  const hasExplicitDosage = /(?:১\+১\+১|1\+1\+1|১\+০\+১|1\+0\+1|০\+১\+১|0\+1\+1|১\+০\+০|1\+0\+0|০\+০\+১|0\+0\+1|\b[১-৩1-3]\s*বেলা\b|\b[১-৩1-3]\s*bela\b|\b[১-৩1-3]\s*bar\b|\b[১-৩1-3]\s*times\b|camos|চামচ|spoon|tablets?|টা\s*kore|capsules?|ড্রপ|drops?|খাবারের\s*আগে|খাবারের\s*পরে|khabar\s*age|khabar\s*pore|ভরা\s*পেটে|খালি\s*পেটে)/i.test(lower);
+
+  const hasMorningSlot = /(?:সকাল|sokal|shokal|morning)/i.test(lower);
+  const hasNoonSlot = /(?:দুপুর|dupur|noon|lunch)/i.test(lower);
+  const hasNightSlot = /(?:রাত|rat|raat|night|dinner)/i.test(lower);
+  const slotCount = [hasMorningSlot, hasNoonSlot, hasNightSlot].filter(Boolean).length;
+  const hasMultipleSlots = slotCount >= 2;
+
+  const hasClockTime = /(?:\d{1,2}|[০-৯]{1,2})(?::(?:\d{2}|[০-৯]{2}))?\s*(?:tay|tai|ta|টায়|টায়|টা|am|pm)/i.test(lower);
+  const isBuyOrFetchTask = /(?:নিতে\s*হবে|কিনতে\s*হবে|আনতে\s*হবে|আনব|কিনব|নিব|nite\s*hobe|kinte\s*hobe|ante\s*hobe|buy|pick\s*up)/i.test(lower);
+
   const hasDuration = /(?:[০-৯\d]+)\s*(?:দিন|din|days?|সপ্তাহ|weeks?|মাস|months?)|(?:[০-৯\d]+)\s*(?:তারিখ|তারিখে|tarik|tarikh|october|november|december|january|february|march|april|may|june|july|august|september|অক্টোবর|নভেম্বর|ডিসেম্বর|জানুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর)?\s*(?:পর্যন্ত|porjonto|porjanto|till|until)|(?:পর্যন্ত|porjonto|porjanto|till|until)\s*(\d{1,2}|[০-৯]{1,2})/i.test(lower);
 
-  // Must match either (medKeyword && (dosage || duration)) OR (dosage && duration)
-  if (!((hasMedKeyword && (hasDosagePattern || hasDuration)) || (hasDosagePattern && hasDuration))) {
+  // Simple one-time reminders (e.g. "Osudh nite hobe aj rat 8 tay mone koriye dio") must go to Gemini's create_reminder, NOT prescription parser!
+  if (isBuyOrFetchTask && !hasExplicitDosage && !hasDuration) {
+    return null;
+  }
+  if (hasClockTime && !hasExplicitDosage && !hasDuration && !hasMultipleSlots) {
+    return null;
+  }
+
+  const isRealCourse =
+    hasExplicitDosage ||
+    (hasMedKeyword && hasDuration) ||
+    (hasSpecificDrugName && hasMultipleSlots) ||
+    (hasMultipleSlots && hasDuration);
+
+  if (!isRealCourse) {
     return null;
   }
 
@@ -835,6 +859,7 @@ TASK:
 Extract all medicine items, their doses/instructions, daily routine slot times, meal timing, duration, and start date.
 
 CRITICAL RULES:
+0. If the message is just a simple one-time reminder (e.g. "Osudh nite hobe aj rat 8 tay mone koriye dio", "babar osudh kinte hobe") without specific medicine names or a multi-day dosage course, return { "hasStartDate": false, "medicines": [] }! NEVER invent verb phrases like "Nite hobe", "Khete hobe", "Kinte hobe" as medicine names!
 1. Ignore conversational commands and instruction lines like "reminder diow aj theke", "reminder dao", "mone koriye dio", "please", "আজ থেকে রিমাইন্ডার দিও". These are COMMANDS, NEVER medicines! NEVER include "reminder diow" or "reminder" as a medicine!
 2. Each medicine name must be clean and include dose/strength if specified (e.g., "Neofloxin 1 চামচ", "Zis DS 1 চামচ", "Enterogermina 1টি").
 3. Routine array MUST contain ONLY these exact slot strings:
@@ -881,7 +906,8 @@ Return JSON ONLY with this exact schema:
   ]
 }`;
 
-      const candidateModels = ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+      const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview'];
+      let geminiResponded = false;
       for (const modelName of candidateModels) {
         try {
           const model = genAI.getGenerativeModel({
@@ -902,12 +928,18 @@ Return JSON ONLY with this exact schema:
           const responseText = result.response.text();
           const parsed = JSON.parse(responseText.trim());
 
-          if (parsed && Array.isArray(parsed.medicines) && parsed.medicines.length > 0) {
+          if (parsed && Array.isArray(parsed.medicines)) {
+            geminiResponded = true;
             const validMeds: PendingMedicineItem[] = [];
             for (const item of parsed.medicines) {
               const name = (item.name || '').trim();
-              // Strict exclusion of command words as medicine
-              if (!name || /^(?:reminder|reminder\s*diow|diow|রিমাইন্ডার|দিও|osudh|medicine|ওষুধ|ঔষধ)$/i.test(name)) {
+              // Strict exclusion of command words & verb phrases as medicine
+              if (
+                !name ||
+                /^(?:reminder|reminder\s*diow|diow|রিমাইন্ডার|দিও|osudh|medicine|ওষুধ|ঔষধ)$/i.test(name) ||
+                /^(?:nite|kinte|ante|khete|khaite|khawa|neya|kena)\s*(?:hobe|hbe)?$/i.test(name) ||
+                /^(?:নিতে|কিনতে|আনতে|খেতে|খাওয়া|নেওয়া|কেনা)\s*(?:হবে)?$/i.test(name)
+              ) {
                 continue;
               }
               const routine: string[] = [];
@@ -951,6 +983,11 @@ Return JSON ONLY with this exact schema:
                 startDate: finalStartDate,
                 startDateLabel: startDateLabel || (finalHasStart ? 'আজ' : undefined)
               };
+            }
+
+            if (geminiResponded) {
+              // Gemini explicitly said there are no real prescription medicines -> NEVER fall back to regex!
+              return null;
             }
           }
         } catch (e) {
@@ -3842,8 +3879,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               return;
             }
 
-            // Case B: General deletion of all medicine reminders ("delete kore daw medecin reminder gula", "ওষুধের রিমাইন্ডার সব ডিলিট করো")
-            if (hasMedWord || /(?:সব|সকল|সমস্ত|all|gula|গুলো|গুলা|সবগুলো|সবগুলা|রিমাইন্ডার|reminder)/i.test(cleanText)) {
+            // Case B: General deletion of all medicine reminders (ONLY when medicine keyword is explicitly mentioned)
+            if (hasMedWord) {
               await Reminder.deleteMany({ userId: user._id, category: 'medicine' });
               const salutation = user.honorific ? ` ${user.honorific}` : '';
               await sendMetaWhatsAppMessage(
@@ -6817,7 +6854,11 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                 const isWeekly = /প্রতি\s*সপ্তাহ|সাপ্তাহিক|weekly|every\s*week|protisoptaho|proti\s*shoptaho/i.test(cleanText) ||
                                  aiResponse.data.repeat === 'Weekly';
 
-                const isDaily = (!isMonthly && !isWeekly) && (isMedicine || 
+                const isOneTimeMedTask =
+                  /(?:নিতে|কিনতে|আনতে|nite|kinte|ante|buy|pick\s*up)/i.test(cleanText) ||
+                  (/\b(?:আজ|আজকে|কাল|কালকে|আগামীকাল|aj|ajke|kal|kalke|today|tomorrow)\b/i.test(cleanText) &&
+                    !/প্রতিদিন|দৈনিক|রোজ|daily|everyday|every\s*day|protidin|roj/i.test(cleanText));
+                const isDaily = (!isMonthly && !isWeekly) && ((isMedicine && !isOneTimeMedTask) ||
                                 /প্রতিদিন|দৈনিক|রোজ|রোজই|daily|everyday|every\s*day|protidin|potidin|roj|sob\s*din|shob\s*din/i.test(cleanText) ||
                                 aiResponse.data.repeat === 'Daily');
 

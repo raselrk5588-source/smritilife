@@ -210,7 +210,7 @@ Message:
 """${normalizedText}"""`;
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const models = ['gemini-2.0-flash', 'gemini-2.5-flash'];
+    const models = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview'];
     let parsed: any = null;
     for (const m of models) {
       try {

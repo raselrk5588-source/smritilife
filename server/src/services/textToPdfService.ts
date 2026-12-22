@@ -293,7 +293,7 @@ async function composeDocumentWithAI(topicPrompt: string): Promise<{ title: stri
   }
 
   const genAI = new GoogleGenerativeAI(apiKey);
-  const candidateModels = ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.0-flash'];
+  const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview'];
 
   const prompt = `You are a professional Bengali and English document writer.
 The user wants you to write a clean, well-formatted document based on this request:

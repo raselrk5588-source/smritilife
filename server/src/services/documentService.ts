@@ -1578,7 +1578,6 @@ Return JSON ONLY with this exact schema:
     }
 
     const candidateModels = [
-      'gemini-2.5-flash',
       'gemini-3.5-flash-lite',
       'gemini-3.5-flash',
       'gemini-3-flash-preview'
@@ -1667,7 +1666,7 @@ Respond ONLY with a JSON object:
 {"newTitle": "..."}
 No markdown formatting, no other text.`;
 
-      const candidateModels = ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+      const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview'];
       for (const modelName of candidateModels) {
         try {
           const model = genAI.getGenerativeModel({
