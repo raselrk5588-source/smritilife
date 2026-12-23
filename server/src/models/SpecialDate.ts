@@ -7,6 +7,7 @@ export interface ISpecialDate extends Document {
   type: string;
   date: Date;
   recurring: boolean;
+  lastRemindedYear?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -18,7 +19,8 @@ const SpecialDateSchema: Schema = new Schema(
     title: { type: String, required: true },
     type: { type: String, enum: ['Birthday', 'Anniversary', 'Custom', 'Other'], default: 'Birthday' },
     date: { type: Date, required: true },
-    recurring: { type: Boolean, default: true }
+    recurring: { type: Boolean, default: true },
+    lastRemindedYear: { type: Number }
   },
   { timestamps: true }
 );

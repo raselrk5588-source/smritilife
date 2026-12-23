@@ -58,14 +58,27 @@ export const matchRelativeDuration = (rawText: string): number | null => {
     .replace(/\b(?:kuri|bis|twenty)\b/gi, '20')
     .replace(/\b(?:trish|tirish|thirty)\b/gi, '30');
 
+  // Strip "before" phrases like "khawar 30 minute age", "খাবারের ৩০ মিনিট আগে", "30 minutes before"
+  // so dosage/instruction durations are NEVER mistaken for "+30 minutes from now".
+  const sanitized = text.replace(
+    /\b\d+(?:\.\d+)?\s*(?:minutes?|mins?|mnts?|mints?|m|gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|h|মিনিট(?:ের)?|মি\.|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)\s*(?:age|aage|agey|before|আগে|পূর্বে|purbe)\b/gi,
+    ' '
+  );
+
+  // Check whether the message already contains an explicit clock time (e.g. "10 AM", "sokal 10 tay", "7:06", "রাত ১১টা")
+  const hasExplicitClockTime =
+    /\b\d{1,2}:\d{2}\b/.test(sanitized) ||
+    /\b\d{1,2}\s*(?:am|pm|ta|tay|টা|টায়|টায়)\b/i.test(sanitized) ||
+    /(?:সকাল|ভোর|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত|shokal|sokal|vhor|dupur|bikal|sondha|rat)\s*\d{1,2}\b/i.test(sanitized);
+
   // Half hour (30 min) / 1.5 hours (90 min)
-  const halfHour = /\b(?:adha|adho|half|আধা|অর্ধেক|0\.5)\s*(?:an\s+)?(?:gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)(?:\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after))?\b/i.test(text) ||
-                   /\bhalf\s+an?\s+hour(?:\s*(?:later|after))?\b/i.test(text);
+  const halfHour = /\b(?:adha|adho|half|আধা|অর্ধেক|0\.5)\s*(?:an\s+)?(?:gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)(?:\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after))?\b/i.test(sanitized) ||
+                   /\bhalf\s+an?\s+hour(?:\s*(?:later|after))?\b/i.test(sanitized);
 
-  const oneAndHalfHour = /\b(?:der|দেড়|দেড়|1\.5)\s*(?:gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)(?:\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after))?\b/i.test(text) ||
-                         /\b1\.5\s*(?:hours?|hrs?)(?:\s*(?:later|after))?\b/i.test(text);
+  const oneAndHalfHour = /\b(?:der|দেড়|দেড়|1\.5)\s*(?:gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)(?:\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after))?\b/i.test(sanitized) ||
+                         /\b1\.5\s*(?:hours?|hrs?)(?:\s*(?:later|after))?\b/i.test(sanitized);
 
-  if (halfHour && !oneAndHalfHour && !/\d+\s*(?:minute|min)/i.test(text)) {
+  if (halfHour && !oneAndHalfHour && !/\d+\s*(?:minute|min)/i.test(sanitized)) {
     return 30;
   }
   if (oneAndHalfHour) {
@@ -76,11 +89,14 @@ export const matchRelativeDuration = (rawText: string): number | null => {
   let matched = false;
 
   // Pattern for hours: "1 ghonta", "1 ghinta", "1 ghanta", "1 gonta", "1 hr", "1 hour", "১ ঘণ্টা", "1h"
-  // Handles: ghonta, ghanta, ghinta, ghinte, ghonte, gonta, ginta, hour, hr
-  const hourRegex = /(?:in\s+)?(\d+(?:\.\d+)?)\s*(?:gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|h|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)\b(?:\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after|dau|dao|দাও))?/i;
-  const hourMatch = text.match(hourRegex);
-  if (hourMatch && hourMatch[1]) {
-    const hours = parseFloat(hourMatch[1]);
+  // When an explicit clock time is also present, require an explicit relative cue ("in X ..." or "... por/after/later").
+  const hourRegex = hasExplicitClockTime
+    ? /(?:in\s+(\d+(?:\.\d+)?)\s*(?:gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|h|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)\b|(\d+(?:\.\d+)?)\s*(?:gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|h|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after)\b)/i
+    : /(?:in\s+)?(\d+(?:\.\d+)?)\s*(?:gh[aoie]nt[aoe]|g[aoie]nt[aoe]|hours?|hrs?|h|ঘণ্টা(?:র)?|ঘন্টা(?:র)?)\b(?:\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after|dau|dao|দাও))?/i;
+  const hourMatch = sanitized.match(hourRegex);
+  const hourValStr = hourMatch ? (hourMatch[1] || hourMatch[2]) : null;
+  if (hourValStr) {
+    const hours = parseFloat(hourValStr);
     if (!isNaN(hours)) {
       totalMinutes += Math.round(hours * 60);
       matched = true;
@@ -88,10 +104,13 @@ export const matchRelativeDuration = (rawText: string): number | null => {
   }
 
   // Pattern for minutes: "20 mnt", "20 min", "20 mint", "20 minute", "20 minutes", "২০ মিনিট"
-  const minRegex = /(?:in\s+)?(\d+)\s*(?:minutes?|mins?|mnts?|mints?|m|মিনিট(?:ের)?|মি\.)\b(?:\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after|dau|dao|দাও))?/i;
-  const minMatch = text.match(minRegex);
-  if (minMatch && minMatch[1]) {
-    const mins = parseInt(minMatch[1], 10);
+  const minRegex = hasExplicitClockTime
+    ? /(?:in\s+(\d+)\s*(?:minutes?|mins?|mnts?|mints?|m|মিনিট(?:ের)?|মি\.)\b|(\d+)\s*(?:minutes?|mins?|mnts?|mints?|m|মিনিট(?:ের)?|মি\.)\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after)\b)/i
+    : /(?:in\s+)?(\d+)\s*(?:minutes?|mins?|mnts?|mints?|m|মিনিট(?:ের)?|মি\.)\b(?:\s*(?:por|pore|porer|পরে|পর|বাদ|বাদে|later|after|dau|dao|দাও))?/i;
+  const minMatch = sanitized.match(minRegex);
+  const minValStr = minMatch ? (minMatch[1] || minMatch[2]) : null;
+  if (minValStr) {
+    const mins = parseInt(minValStr, 10);
     if (!isNaN(mins)) {
       totalMinutes += mins;
       matched = true;
@@ -100,7 +119,7 @@ export const matchRelativeDuration = (rawText: string): number | null => {
 
   // Generic relative duration fallback: e.g. "1 pore" or "10 pore"
   if (!matched) {
-    const genericMatch = text.match(/(\d+)\s*(?:por|pore|পরে|পর|বাদে|বাদ|later|after)/i);
+    const genericMatch = sanitized.match(/(\d+)\s*(?:por|pore|পরে|পর|বাদে|বাদ|later|after)/i);
     if (genericMatch && genericMatch[1]) {
       const val = parseInt(genericMatch[1], 10);
       if (!isNaN(val)) {
@@ -1038,7 +1057,8 @@ Possible actions:
    - Wake-up & Nap Alarms (e.g. "5 mnt por amake uthi diow ghum theke", "20 mnt por deke diow", "ঘুম থেকে তুলে দিও"):
      * "5 mnt por amake uthi diow ghum theke" -> action: "create_reminder", data: { "title": "ঘুম থেকে ওঠা (ওয়েক-আপ অ্যালার্ম)", "category": "wakeup", "isAlarm": true, "relativeMinutes": 5 }
      * "20 mnt por deke diow" / "২০ মিনিট পর ডেকে দিও" -> action: "create_reminder", data: { "title": "ঘুম থেকে ওঠা (ওয়েক-আপ অ্যালার্ম)", "category": "wakeup", "isAlarm": true, "relativeMinutes": 20 }
-     * "কাল সকাল ৬টায় ডেকে দিও" / "kal sokal 6ta deke dio" -> action: "create_reminder", data: { "title": "সকাল ৬টায় ঘুম থেকে ওঠা", "category": "wakeup", "isAlarm": true, "time": "06:00" }
+     * "কাল সকাল ৬টায় ডেকে দিও" / "kal sokal 6ta deke dio" / "kal sokal a gum theke tule diow" -> action: "create_reminder", data: { "title": "সকাল ৬টায় ঘুম থেকে ওঠা", "category": "wakeup", "isAlarm": true, "repeat": "Once", "time": "06:00" }
+     * "প্রতিদিন সকাল ৭টায় ঘুম থেকে তুলে দিও" -> action: "create_reminder", data: { "title": "সকাল ৭টায় ঘুম থেকে ওঠা", "category": "wakeup", "isAlarm": true, "repeat": "Daily", "time": "07:00" }
      * "আমাকে প্রতিদিন সেহরি সময়ে তুলে দিবে" / "potidin sahari time a tule dibe" -> action: "create_reminder", data: { "title": "সেহরির জন্য ঘুম থেকে ওঠা 🌙", "category": "wakeup", "isAlarm": true, "repeat": "Daily", "time": "04:00" }
      * "আজ সেহরিতে ডেকে দিও" / "aj saharite deke dio" -> action: "create_reminder", data: { "title": "সেহরির জন্য ঘুম থেকে ওঠা 🌙", "category": "wakeup", "isAlarm": true, "repeat": "Once", "time": "04:00" }
      * "কাল সেহরিতে তুলে দিও" / "kal saharite tule dio" -> action: "create_reminder", data: { "title": "সেহরির জন্য ঘুম থেকে ওঠা 🌙", "category": "wakeup", "isAlarm": true, "repeat": "Once", "time": "04:00" }
@@ -1073,7 +1093,7 @@ Possible actions:
     - "customMessage"?: string (The actual message to be sent to them, e.g. "kal amra ghurte jabo")
     - "date": string (YYYY-MM-DD)
     - "time": string (HH:mm)
-    - "repeat"?: "Once" | "Daily" | "Weekly" | "Monthly" (Set "Monthly" for "প্রতি মাসে", "প্রতি মাসের X তারিখে", "monthly", "poti mas"; set "Daily" for "প্রতিদিন", "daily"; set "Weekly" for "প্রতি সপ্তাহে", "weekly"; default "Once")
+    - "repeat": "Once" | "Daily" | "Weekly" | "Monthly" (ALWAYS include this field explicitly! STRICT RULE: Default is ALWAYS "Once" — including for medicine and wake-up reminders! If user says "napa khete mone korai diow kal" or "kal sokal a gum theke tule diow", "repeat" MUST be "Once" (only tomorrow, NOT daily). ONLY set "Daily" when the user EXPLICITLY says "প্রতিদিন", "রোজ", "দৈনিক", "daily", "everyday", "protidin", "roj". Set "Weekly" only for "প্রতি সপ্তাহে"/"weekly"/"প্রতি শুক্রবার" etc., and "Monthly" only for "প্রতি মাসে"/"monthly" etc.)
     - "sendNow"?: boolean (true if user wants it sent immediately or didn't specify a future hour/minute)
 
 7. manage_todolist:
@@ -1164,17 +1184,21 @@ Possible actions:
    - "searchQuery": string
 
 14. save_contact:
-   When user asks to save a person's contact number (or relation).
+   When user asks to save a person's contact number (or relation), OPTIONALLY along with their birthday, anniversary, or any special wish date!
    CRITICAL RULE: "name" must ONLY be the clean person's name or title (e.g. "Bou", "বউ", "রনি", "আম্মু", "Shanto"). NEVER include phrases like "ar number save koro", "এর নম্বর সেভ করো", "save koro" inside "name"!
+   If the user ALSO mentions a birthday, anniversary, or special wish date while saving a contact (e.g. "রনির নম্বর 01712345678 জন্মদিন ২৫ ডিসেম্বর সেভ করো", "Bou 01974718615 birthday 15 March r anniversary 10 Nov save koro"), ALWAYS extract them into "specialDates" array!
    Examples in Bengali/Banglish:
    - "Bou ar number save koro 01974718615" -> action: "save_contact", data: { name: "Bou", phone: "01974718615", relationship: "Family" }
    - "রনির ফোন নম্বর সেভ করো: 01712345678" -> action: "save_contact", data: { name: "রনি", phone: "01712345678", relationship: "Friend" }
+   - "রনির নম্বর 01712345678 আর ওর জন্মদিন ২৫ ডিসেম্বর সেভ করো" -> action: "save_contact", data: { name: "রনি", phone: "01712345678", relationship: "Friend", specialDates: [{ type: "Birthday", date: "2026-12-25", title: "রনির জন্মদিন" }] }
+   - "Bou 01974718615 birthday 15 March, anniversary 10 Nov save koro" -> action: "save_contact", data: { name: "Bou", phone: "01974718615", relationship: "Family", specialDates: [{ type: "Birthday", date: "2026-03-15", title: "Bou-এর জন্মদিন" }, { type: "Anniversary", date: "2026-11-10", title: "Bou-এর বিবাহবার্ষিকী" }] }
    - "আম্মুর নাম্বার সেভ করো 01811223344" -> action: "save_contact", data: { name: "আম্মু", phone: "01811223344", relationship: "Family" }
    - "save contact: Shanto 01911223344" -> action: "save_contact", data: { name: "Shanto", phone: "01911223344" }
    Fields in "data":
    - "name": string (ONLY the clean name/title)
    - "phone": string
    - "relationship"?: string
+   - "specialDates"?: Array<{ "type": "Birthday" | "Anniversary" | "Custom" | "Other", "date": "YYYY-MM-DD", "title"?: string }> (Include whenever the user mentions a birthday, anniversary, or special wish date for this contact! Use current year or birth year in YYYY-MM-DD format; month & day must be exact.)
 
 15. get_contact:
    When user asks for someone's phone number or asks to see their contact list.
@@ -1333,9 +1357,43 @@ OR for reminder:
   "replyText": "আপনার রিমাইন্ডার সেট করা হয়েছে!"
 }
 
+18. add_sos_contact (EMERGENCY / SOS CONTACT MANAGEMENT - CRITICAL):
+   When the user wants to ADD or SAVE a phone number or person to their SOS / Emergency contacts (in ANY wording, order, Bengali, Banglish, or English):
+   - NEVER trigger an SOS emergency alert when the user is adding/saving a contact!
+   - Examples:
+     * "01712345678 ayta sos a add koro" -> action: "add_sos_contact", data: { "phone": "01712345678", "name": "জরুরি অভিভাবক", "relation": "অভিভাবক" }
+     * "sos a 01712345678 baba add koro" -> action: "add_sos_contact", data: { "phone": "01712345678", "name": "বাবা", "relation": "বাবা" }
+     * "SOS contact 01811223344 মা" -> action: "add_sos_contact", data: { "phone": "01811223344", "name": "মা", "relation": "মা" }
+     * "আমার ভাই রনি 01911223344 জরুরি কন্টাক্টে সেভ করো" -> action: "add_sos_contact", data: { "phone": "01911223344", "name": "রনি", "relation": "ভাই" }
+     * "রনিকে sos এ যোগ করো" -> action: "add_sos_contact", data: { "name": "রনি" }
+   Fields in "data":
+   - "phone"?: string (11-digit BD mobile number if provided)
+   - "name"?: string (person's name or label, e.g. "বাবা", "মা", "রনি")
+   - "relation"?: string (e.g. "বাবা", "মা", "ভাই", "স্ত্রী", "বন্ধু", "অভিভাবক")
+
+19. list_sos_contacts:
+   When the user asks to view/list their saved SOS / emergency contacts ("আমার SOS কন্টাক্ট দেখাও", "emergency contact list", "sos e kar kar number ache").
+   Return: { "action": "list_sos_contacts" }
+
+20. delete_sos_contact:
+   When the user wants to remove/delete a contact from their SOS / emergency contacts ("sos theke 01712345678 delete koro", "জরুরি কন্টাক্ট থেকে বাবা মুছে দাও").
+   Fields in "data":
+   - "phone"?: string
+   - "name"?: string
+
+21. trigger_sos:
+   ONLY when the user is genuinely in DANGER or an EMERGENCY right now and asking for emergency help ("আমি বিপদে পড়েছি", "অ্যাক্সিডেন্ট হয়েছে সাহায্য করো", "আটকে গেছি বাঁচাও", "someone is following me help").
+   STRICT RULE: NEVER return "trigger_sos" when the user is adding, saving, viewing, deleting, or asking how SOS works!
+   Return: { "action": "trigger_sos" }
+
+22. resolve_sos:
+   When the user says they are safe now or wants to turn off/cancel an active SOS alert ("আমি এখন নিরাপদ", "I am safe", "sos off", "cancel sos").
+   Return: { "action": "resolve_sos" }
+
 ### MULTI-TASK / COMPOUND MESSAGES (CRITICAL):
-If the user's single message contains 2 or more distinct tasks/commands joined by ".", ",", "r", "ar", "আর", "এবং", "and", "tarpor" (for example: setting a reminder AND sending a WhatsApp message to someone, OR logging an expense ("log_expense") AND setting a reminder, OR saving a note AND setting a reminder, OR two separate reminders):
-- NEVER ignore or drop ANY of the tasks!
+If the user's single message contains 2 or more distinct tasks/commands joined by ".", ",", "r", "ar", "আর", "এবং", "and", "tarpor" (for example: setting a reminder AND sending a WhatsApp message to someone, OR logging an expense ("log_expense") AND setting a reminder, OR saving a note AND setting a reminder, OR two separate reminders, OR the SAME reminder/medicine at MULTIPLE times like "sokal 10 tay r rat 11 tay" / "সকাল ১০টা আর রাত ১১টায়"):
+- NEVER ignore or drop ANY of the tasks or times!
+- If the user asks for a reminder at 2 or more times (e.g. "প্রতিদিন খাবারের ৩০ মিনিট আগে ওষুধ খেতে হবে সকাল ১০টায় আর রাত ১১টায়" or "7:06 e na sokal 10 AM r rat 11 ta PM e"), return action: "multi_action" with one "create_reminder" object PER time (e.g. one with time: "10:00" and one with time: "23:00").
 - Return action: "multi_action" with an "actions" array containing each individual action object (using the exact schemas defined above, up to 5 actions).
 - Strip leading conjunctions ("r", "ar", "আর", "এবং", "and") from recipientName, title, etc. (e.g. "r bou k message daw" -> recipientName: "Bou").
 
@@ -1459,6 +1517,16 @@ export const analyzeMessage = async (whatsappNumber: string, userMessage: string
      * Example: If CURRENT DATE is Thursday, then "আগামী রবিবার" (Sunday) is upcoming Sunday!
      * NEVER set today's date if a future weekday was requested!
 4. Date format must be strictly YYYY-MM-DD and time must be 24-hour HH:mm.
+5. "BEFORE MEAL / আগে" IS NOT RELATIVE TIME:
+   - Phrases like "খাবারের ৩০ মিনিট আগে" / "khawar 30 minute age" / "30 minutes before eating" are instructions for the reminder title — NEVER add 30 minutes to CURRENT TIME (${dhakaTime24})!
+   - Always use the explicit clock time(s) the user gave (e.g. "sokal 10 tay r rat 11 tay" -> two reminders: "10:00" and "23:00").
+6. TIME CORRECTIONS (CRITICAL):
+   - When the user corrects a wrong time (e.g. "Bhai 7:06 e na sokal 10 AM r rat 11 ta PM e" or "না ৭:০৬ না, সকাল ১০টায়"), NEVER output the rejected time ("19:06" / "07:06"). Use ONLY the newly requested correct time(s)!
+7. ONE-TIME vs DAILY RECURRENCE (CRITICAL):
+   - ALWAYS set "repeat": "Once" by default for ALL reminders (including medicine & wake-up alarms)!
+   - "napa khete mone korai diow kal" -> "repeat": "Once" (tomorrow ONLY, NEVER Daily).
+   - "kal sokal a gum theke tule diow" -> "repeat": "Once" (tomorrow morning ONLY, NEVER Daily).
+   - Set "repeat": "Daily" ONLY when the user explicitly requests daily/everyday repetition ("প্রতিদিন", "রোজ", "দৈনিক", "daily", "everyday", "protidin", "roj").
 `;
 
     const honorificPrompt = userHonorific
@@ -2355,7 +2423,7 @@ export const analyzeAudioMessage = async (whatsappNumber: string, audioBuffer: B
     const dhakaDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
 
     const prompt = `Please listen to this voice message carefully (spoken in Bengali or English).
-Analyze what task, reminder, action (create_reminder, list_reminders, modify_reminder, delete_all_reminders, delete_reminder, cancel_reminder, delete_document, delete_contact, delete_location, create_wish, save_note, get_note, delete_note, save_location, get_location, save_contact, get_contact, manage_todolist, general_reply) the user wants to perform, and return EXACTLY the JSON action format specified in system instructions.
+Analyze what task, reminder, action (create_reminder, list_reminders, modify_reminder, delete_all_reminders, delete_reminder, cancel_reminder, delete_document, delete_contact, delete_location, create_wish, save_note, get_note, delete_note, save_location, get_location, save_contact, get_contact, manage_todolist, add_sos_contact, list_sos_contacts, delete_sos_contact, trigger_sos, resolve_sos, general_reply) the user wants to perform, and return EXACTLY the JSON action format specified in system instructions.
 Today's date in Bangladesh is ${dhakaDate}. If the user says 'কাল' or 'tomorrow', set tomorrow's date.
 Remember to return ONLY the raw JSON object.`;
 
@@ -2481,7 +2549,7 @@ ${cleanMsg}
 """
 
 Allowed routes:
-- "general_ai": DEFAULT for ALL ordinary reminders (including one-time reminders like "Osudh nite hobe aj rat 8 tay mone koriye dio", wake-up alarms, calls, tasks), notes, wishes/birthday cards, contacts, locations, searching/fetching a single saved document ("আমার এনআইডি দাও"), greetings, general chat/questions, AND ALL multi-task/compound messages (2+ tasks in one message, e.g. reminder + send message to someone)!
+- "general_ai": DEFAULT for ALL ordinary reminders (including one-time reminders like "Osudh nite hobe aj rat 8 tay mone koriye dio", wake-up alarms, calls, tasks), notes, wishes/birthday cards, contacts, SOS / emergency contact management ("017... ayta sos a add koro", "sos contact dekhao", "sos theke delete koro") and emergency alerts, locations, searching/fetching a single saved document ("আমার এনআইডি দাও"), greetings, general chat/questions, AND ALL multi-task/compound messages (2+ tasks in one message, e.g. reminder + send message to someone)!
 - "expense": logging, querying, editing, or deleting daily spending/expenses/shopping costs ("Raiyan er Shopping 7100 taka", "আজকের খরচ কত", "বাজার ৫০০ টাকা"). NOT investments, NOT debts!
 - "debt": personal loans/borrowing/lending/baki/udhar/paona/dena/settlement ("রনিকে ৫০০ টাকা ধার দিয়েছি", "কার কাছে কত পাবো").
 - "investment": investing capital, receiving investment returns/profits, or asking investment profit/loss ("দোকানে ৫০০০০ টাকা ইনভেস্ট করেছি", "ব্যবসা থেকে ১৫০০০ টাকা পাইছি", "ইনভেস্টমেন্টে কত লাভ হয়েছে").

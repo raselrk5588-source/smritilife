@@ -12,6 +12,7 @@ import Wish from '../models/Wish';
 import TodoList from '../models/TodoList';
 import Note from '../models/Note';
 import Contact from '../models/Contact';
+import SpecialDate from '../models/SpecialDate';
 import AITrainingRule from '../models/AITrainingRule';
 import UserDocument from '../models/UserDocument';
 import SystemSettings from '../models/SystemSettings';
@@ -165,9 +166,21 @@ export interface ExpenseContextState {
   expiresAt: number;
 }
 
+export interface SpecialDateWishPromptState {
+  specialDateId: string;
+  contactId?: string;
+  contactName: string;
+  contactPhone?: string;
+  occasion: 'birthday' | 'anniversary' | 'custom';
+  occasionLabelBn: string;
+  eventDateStr: string;
+  expiresAt: number;
+}
+
 // In-memory state tracking for active reminder prompts, wish prompts, pending document uploads, and expense context
 export const userReminderState = new Map<string, ReminderActionState>();
 export const userWishState = new Map<string, WishPendingState>();
+export const userSpecialDateWishPromptState = new Map<string, SpecialDateWishPromptState>();
 export const userDocPendingState = new Map<string, DocumentPendingState>();
 export const userDocSelectPendingState = new Map<
   string,
@@ -3371,17 +3384,17 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
-        // --- STEP 0-SOS: Emergency SOS Trigger & Contact Management ---
-        const isSosContactCmd = /^(?:sos\s*contact|ইমার্জেন্সি\s*কন্টাক্ট|জরুরি\s*নম্বর|জরুরি\s*কন্টাক্ট|emergency\s*contact)\b/i.test(cleanText);
-        const isSosTrigger = !isSosContactCmd && (
-          /^(?:sos|এসওএস|বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|bachan|হেল্প|সাহায্য|জরুরি|ইমার্জেন্সি|বিপদে|বিপদ|bipod|bipode|emergency|আটকে\s*গেছি|অ্যাক্সিডেন্ট|accident)(?:[!\s\?।,].*)?$/i.test(cleanText) ||
-          /^(?:help(?:\s+(?:me|plz|please|koro|korun|kor|lagbe|chai))?|amake\s+(?:help|bachao|bachan)\b.*)[!.\s\?]*$/i.test(cleanText) ||
-          /(?:^|\s)(?:বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|আমাকে\s*হেল্প|আমাকে\s*সাহায্য|হেল্প\s*(?:করো|করুন|কর|মি|প্লিজ|লাগবে|চাই)|সাহায্য\s*(?:করো|করুন|কর|চাই|লাগবে)|জরুরি\s*সাহায্য|বিপদে\s*পড়েছি|বিপদে\s*পড়েছি|বিপদে\s*আছি|bipode\s*(?:achi|asi|porechi|poresi)|save\s*me|need\s*help)(?:\s|$|!|\?|।)/i.test(cleanText)
+        // --- STEP 0-SOS: Ultra-Strict Fast-Path ONLY for Standalone Emergency Cries & Safe Resolution ---
+        // All natural-language SOS contact management ("017... ayta sos a add koro", "sos a baba ke add koro",
+        // "sos contact dekhao", "sos theke delete koro") and nuanced emergency messages are handled by Gemini!
+        const hasPhoneInText = /(?:01[3-9]\d{8}|\+?8801[3-9]\d{8})/.test(cleanText);
+        const hasSosManageOrInfoWord = /(?:add|save|যোগ|সেভ|রাখো|রাখ|এড|লিখো|ডিলিট|মুছে|বাদ\s*দাও|delete|remove|list|দেখাও|লিস্ট|contact|কন্টাক্ট|নম্বর|নাম্বার|number|কীভাবে|কিভাবে|kivabe|how\s+to|কি\s+করে)/i.test(cleanText);
+
+        const isStandaloneSosCry = !hasPhoneInText && !hasSosManageOrInfoWord && cleanText.length <= 45 && (
+          /^(?:sos|এসওএস|বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|bachan|emergency|বিপদে\s*পড়েছি|বিপদে\s*পড়েছি|বিপদে\s*আছি|bipode\s*(?:achi|asi|porechi|poresi)|help\s*me|save\s*me|আমাকে\s*বাঁচাও|আমাকে\s*বাঁচান)[!.\s\?।]*$/i.test(cleanText)
         );
 
-        const isSosSafe = /(?:আমি\s*এখন\s*নিরাপদ|আমি\s*ভালো\s*আছি|সব\s*ঠিক\s*আছে|নিরাপদে\s*আছি|i\s*am\s*safe|im\s*safe|cancel\s*sos|sos\s*off)\b/i.test(cleanText);
-
-        const sosContactAddMatch = cleanText.match(/^(?:sos\s*contact|ইমার্জেন্সি\s*কন্টাক্ট|জরুরি\s*নম্বর|জরুরি\s*কন্টাক্ট|emergency\s*contact)\s+(.+)$/i);
+        const isSosSafe = /^(?:আমি\s*এখন\s*নিরাপদ|আমি\s*ভালো\s*আছি|সব\s*ঠিক\s*আছে|নিরাপদে\s*আছি|i\s*am\s*safe|im\s*safe|cancel\s*sos|sos\s*off)[!.\s\?।]*$/i.test(cleanText);
 
         if (isSosSafe) {
           const resolved = await resolveSosAlert(user._id.toString());
@@ -3399,37 +3412,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
-        if (sosContactAddMatch) {
-          const rawInput = sosContactAddMatch[1].trim();
-          const phoneMatch = rawInput.match(/(?:01[3-9]\d{8}|\+?8801[3-9]\d{8})/);
-          if (phoneMatch) {
-            const cleanPhone = normalizeMobile(phoneMatch[0]);
-            let contactName = rawInput.replace(phoneMatch[0], '').replace(/\s+/g, ' ').trim();
-            if (!contactName) contactName = 'জরুরি অভিভাবক';
-            
-            const existing = user.emergencyContacts || [];
-            existing.push({
-              name: contactName,
-              phone: cleanPhone,
-              relation: 'অভিভাবক'
-            });
-            await updateEmergencyProfile(user._id.toString(), { emergencyContacts: existing });
-
-            await sendMetaWhatsAppMessage(
-              fromNumber,
-              `✅ *জরুরি কন্টাক্ট সেভ হয়েছে!* 🛡️\n\n👤 *নাম:* ${contactName}\n📞 *নম্বর:* ${cleanPhone}\n\n💡 বিপদের সময় শুধু লিখবেন *"SOS"* বা *"বাঁচাও"*—স্মৃতি স্বয়ংক্রিয়ভাবে তার নম্বরে আপনার লাইভ সতর্কবার্তা পাঠিয়ে দেবে!`
-            );
-            return;
-          } else {
-            await sendMetaWhatsAppMessage(
-              fromNumber,
-              `⚠️ অনুগ্রহ করে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন।\n\nউদাহরণ:\n_SOS contact 017XXXXXXXX বাবা_`
-            );
-            return;
-          }
-        }
-
-        if (isSosTrigger) {
+        if (isStandaloneSosCry) {
           const sosResult = await triggerSosAlert({
             userId: user._id.toString(),
             source: 'whatsapp',
@@ -3453,7 +3436,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           } else {
             await sendMetaWhatsAppMessage(
               fromNumber,
-              `🚨 *জরুরি সতর্কতা!* 🚨\n\nআপনার স্মৃতি একাউন্টে কোনো *জরুরি অভিভাবক/কন্টাক্ট সেভ করা নেই*!\n\n👉 *অবিলম্বে সরাসরি কল করুন:*\n🚔 *জাতীয় জরুরি সেবা:* ৯৯৯ (পুলিশ, অ্যাম্বুলেন্স, ফায়ার)\n🛡️ *নারী ও শিশু সহায়তা সেল:* ১০৯\n\n💡 জরুরি কন্টাক্ট সেভ করতে লিখুন:\n_"SOS contact 017XXXXXXXX বাবা"_`
+              `🚨 *জরুরি সতর্কতা!* 🚨\n\nআপনার স্মৃতি একাউন্টে কোনো *জরুরি অভিভাবক/কন্টাক্ট সেভ করা নেই*!\n\n👉 *অবিলম্বে সরাসরি কল করুন:*\n🚔 *জাতীয় জরুরি সেবা:* ৯৯৯ (পুলিশ, অ্যাম্বুলেন্স, ফায়ার)\n🛡️ *নারী ও শিশু সহায়তা সেল:* ১০৯\n\n💡 জরুরি কন্টাক্ট সেভ করতে লিখুন:\n_"017XXXXXXXX বাবা SOS এ অ্যাড করো"_`
             );
           }
           return;
@@ -3468,6 +3451,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         const isExplicitSlashCmd = /^\/(?:teach|train|rule|rules|listrules|unlearn|removerule|delete_rule|docs|files|reminders?|notes?|start|help|otp|code)\b/i.test(cleanText);
         const activeRemStateForRouter = userReminderState.get(user._id.toString());
         const activeWishForRouter = userWishState.get(user._id.toString());
+        const activeSpecialDateWishForRouter = userSpecialDateWishPromptState.get(user._id.toString());
         const activeMedForRouter = userPendingMedicineState.get(user._id.toString());
         const activeDocSelForRouter = userDocSelectPendingState.get(fromNumber);
         const activeTxtPdfForRouter = userTextToPdfPendingState.get(fromNumber);
@@ -3475,6 +3459,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
         const hasActivePendingState =
           Boolean(activeRemStateForRouter && activeRemStateForRouter.expiresAt > Date.now() && activeRemStateForRouter.waitingForTime) ||
           Boolean(activeWishForRouter && activeWishForRouter.expiresAt > Date.now() && activeWishForRouter.waitingForName) ||
+          Boolean(activeSpecialDateWishForRouter && activeSpecialDateWishForRouter.expiresAt > Date.now()) ||
           Boolean(activeMedForRouter && activeMedForRouter.expiresAt > Date.now()) ||
           Boolean(activeDocSelForRouter && activeDocSelForRouter.expiresAt > Date.now()) ||
           Boolean(activeTxtPdfForRouter && activeTxtPdfForRouter.expiresAt > Date.now()) ||
@@ -4413,6 +4398,90 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             }
             return;
           }
+        }
+
+        // --- STEP 2B: Handle Reply to 1-Day-Before Special Date (Birthday / Anniversary) Wish Offer ---
+        const activeSdPrompt = userSpecialDateWishPromptState.get(user._id.toString());
+        if (activeSdPrompt && activeSdPrompt.expiresAt > Date.now() && cleanText && !cleanText.startsWith('/')) {
+          const isDecline = /^(?:না|নাহ|নো|থাক|দরকার\s*নাই|লাগবে\s*না|বাতিল|no|nah|cancel|skip)\b/i.test(cleanText.trim());
+          const isAccept = /^(?:হ্যাঁ|হ্যা|হাঁ|হুম|জি|জী|অবশ্যই|সেট\s*করো|পাঠাও|পাঠিও|রাখো|yes|yeah|yep|ok|okay|sure|ha|haa|han|ji|jii|set\s*kor|pathao|pathio)\b/i.test(cleanText.trim()) ||
+            /(?:উইশ\s*সেট|wish\s*set|সেট\s*করে\s*রাখ|set\s*kore\s*rakh|পাঠিয়ে\s*দিও|পাঠিও|রাত\s*১২|সকাল\s*\d+|দুপুর\s*\d+|বিকাল\s*\d+|সন্ধ্যা\s*\d+)/i.test(cleanText);
+
+          if (isDecline) {
+            userSpecialDateWishPromptState.delete(user._id.toString());
+            await sendMetaWhatsAppMessage(fromNumber, `ঠিক আছে! *${activeSdPrompt.contactName}*-এর জন্য কোনো উইশ সেট করা হলো না। প্রয়োজন হলে পরে জানাবেন। 😊`);
+            return;
+          }
+
+          if (isAccept) {
+            userSpecialDateWishPromptState.delete(user._id.toString());
+
+            // Check if user also gave a phone number in reply if contact didn't have one
+            const phoneInReply = cleanText.match(/(?:01[3-9]\d{8}|\+?8801[3-9]\d{8})/)?.[0];
+            const recipientPhone = activeSdPrompt.contactPhone || (phoneInReply ? normalizeMobile(phoneInReply) : '');
+
+            if (!recipientPhone) {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `📞 *${activeSdPrompt.contactName}*-এর কোনো WhatsApp নম্বর সেভ করা নেই। দয়া করে তার নম্বরসহ লিখুন:\n_"${activeSdPrompt.contactName} 017XXXXXXXX কে কাল ${activeSdPrompt.occasion === 'anniversary' ? 'বিবাহবার্ষিকীর' : 'জন্মদিনের'} উইশ পাঠাও"_`
+              );
+              return;
+            }
+
+            // Detect if user specified a custom time (otherwise default to 00:00 midnight on event day)
+            const hasExplicitTime = /(\d{1,2}|[০-৯]{1,2})(?::(\d{2}|[০-৯]{2}))?\s*(?:টা|টায়|টায়|ta|tay|am|pm)|(?:সকাল|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত|sokal|dupur|bikal|sondha|rat)\s*(?:\d{1,2}|[০-৯]{1,2})/i.test(cleanText);
+            const wishTime24 = hasExplicitTime ? parseBengaliTime(cleanText) : '00:00';
+            const scheduledAt = new Date(`${activeSdPrompt.eventDateStr}T${wishTime24}:00+06:00`);
+
+            const occasion = activeSdPrompt.occasion;
+            const occasionTitle = getOccasionTitle(occasion);
+            const wishMessage =
+              occasion === 'birthday'
+                ? `শুভ জন্মদিন ${activeSdPrompt.contactName}! আপনার জীবনের প্রতিটি দিন অনেক আনন্দ, সুস্বাস্থ্য এবং সাফল্যে ভরে উঠুক। 🎂✨`
+                : occasion === 'anniversary'
+                ? `শুভ বিবাহবার্ষিকী ${activeSdPrompt.contactName}! আপনাদের দুজনের পথচলা আজীবন অটুট ও আনন্দময় থাকুক। 💍❤️`
+                : `অনেক অনেক আন্তরিক শুভেচ্ছা ও শুভকামনা, ${activeSdPrompt.contactName}! আপনার জীবন সুন্দর ও সাফল্যমণ্ডিত হোক। 🎉`;
+
+            const smartCardId = Math.random().toString(36).substring(2, 12) + Date.now().toString(36);
+            const imageUrl = getOccasionImageUrl(occasion);
+
+            await Wish.create({
+              userId: user._id,
+              contactId: activeSdPrompt.contactId || undefined,
+              recipientName: activeSdPrompt.contactName,
+              recipientContact: recipientPhone,
+              occasion,
+              message: wishMessage,
+              isSmartCard: true,
+              smartCardId,
+              cardData: {
+                image: imageUrl,
+                title: occasionTitle,
+                senderName: user.name || 'আপনার শুভাকাঙ্ক্ষী',
+                animation: 'envelope'
+              },
+              scheduledAt,
+              deliveryMethod: ['WhatsApp'],
+              status: 'Scheduled'
+            });
+
+            const formattedWishTime = formatTime12Hour(wishTime24);
+            const dateBn = scheduledAt.toLocaleDateString('bn-BD', {
+              day: 'numeric',
+              month: 'long',
+              year: 'numeric',
+              timeZone: 'Asia/Dhaka'
+            });
+
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `🎉 *দারুণ!* *${activeSdPrompt.contactName}*-এর জন্য *${occasionTitle}* অ্যানিমেটেড উইশ কার্ড সফলভাবে সেট করা হয়েছে!\n\n📞 *প্রাপক:* ${activeSdPrompt.contactName} (${recipientPhone})\n📅 *তারিখ:* ${dateBn}\n⏰ *সময়:* ${formattedWishTime}\n\nনির্ধারিত সময়ে স্মৃতি স্বয়ংক্রিয়ভাবে সুন্দর উইশ কার্ডটি পাঠিয়ে দেবে! ✨`
+            );
+            return;
+          }
+
+          // Unrelated message: clear prompt so normal command processing proceeds uninterrupted
+          userSpecialDateWishPromptState.delete(user._id.toString());
         }
 
         // --- STEP 2.5: Handle Conversational Yes / No / Reschedule for Active Reminders ---
@@ -6515,18 +6584,25 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               }
 
               const sendNow = !!aiResponse.data.sendNow;
-              const reminderDate = new Date(aiResponse.data.date || new Date());
-              const detectedTextTime = parseBengaliTime(cleanText);
-              const isMultiActionTurn = actionsToExecute.length > 1;
-              let reminderTime = aiResponse.data.time;
-              if (!isMultiActionTurn) {
-                if (!reminderTime || (reminderTime === '10:00' && !cleanText.match(/\b(?:10|১০|দশ|dosh)\b/i))) {
-                  reminderTime = detectedTextTime;
-                } else if (detectedTextTime && detectedTextTime !== '09:00' && detectedTextTime !== '10:00') {
-                  reminderTime = detectedTextTime;
-                }
+              const rawAiDate = typeof aiResponse.data.date === 'string' ? aiResponse.data.date.trim() : '';
+              const hasValidAiDate = /^\d{4}-\d{2}-\d{2}$/.test(rawAiDate);
+              const reminderDate = hasValidAiDate
+                ? (() => {
+                    const [y, m, d] = rawAiDate.split('-').map(Number);
+                    return new Date(Date.UTC(y, m - 1, d, 0, 0, 0));
+                  })()
+                : new Date(aiResponse.data.date || new Date());
+
+              // Trust Gemini's parsed time whenever it returns a valid HH:mm value.
+              // Only fall back to local regex parser if Gemini omitted or returned an invalid time.
+              const rawAiTime = typeof aiResponse.data.time === 'string' ? aiResponse.data.time.trim() : '';
+              const aiTimeMatch = rawAiTime.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+              let reminderTime = aiTimeMatch
+                ? `${aiTimeMatch[1].padStart(2, '0')}:${aiTimeMatch[2]}`
+                : '';
+              if (!reminderTime) {
+                reminderTime = parseBengaliTime(cleanText) || '09:00';
               }
-              if (!reminderTime) reminderTime = detectedTextTime || '09:00';
               let formattedTime = formatTime12Hour(reminderTime);
 
               // 1. Gather all target recipients (Multi-contact broadcast support)
@@ -6886,26 +6962,32 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                                    /ওষুধ|ঔষধ|মেডিসিন|tablet|medicine|capsule|নাপা|গ্যাস্ট্রিক|প্যারাসিটামল|প্রেসার|ডায়াবেটিস/i.test(customMsg || '') ||
                                    /ওষুধ|ঔষধ|মেডিসিন|tablet|medicine|capsule|নাপা|গ্যাস্ট্রিক|প্যারাসিটামল|প্রেসার|ডায়াবেটিস/i.test(cleanText);
 
-                const isMonthly = /প্রতি\s*মাসের?|প্রতিমাস|মাসিক|monthly|every\s*month|poti\s*mas|proti\s*mas|poti\s*mash|proti\s*mash/i.test(cleanText) ||
-                                  aiResponse.data.repeat === 'Monthly';
+                // Trust Gemini's explicit repeat decision ("Once" | "Daily" | "Weekly" | "Monthly") first!
+                // NEVER force medicine or wake-up reminders to "Daily" unless the user explicitly asked for daily recurrence.
+                const validRepeats = ['Once', 'Daily', 'Weekly', 'Monthly'];
+                const aiRepeat = typeof aiResponse.data.repeat === 'string' && validRepeats.includes(aiResponse.data.repeat)
+                  ? aiResponse.data.repeat
+                  : null;
 
-                const isWeekly = /প্রতি\s*সপ্তাহ|সাপ্তাহিক|weekly|every\s*week|protisoptaho|proti\s*shoptaho/i.test(cleanText) ||
-                                 aiResponse.data.repeat === 'Weekly';
+                let finalRepeat: string;
+                if (aiRepeat) {
+                  finalRepeat = aiRepeat;
+                } else {
+                  const isMonthlyFallback = /প্রতি\s*মাসের?|প্রতিমাস|মাসিক|monthly|every\s*month|poti\s*mas|proti\s*mas|poti\s*mash|proti\s*mash/i.test(cleanText);
+                  const isWeeklyFallback = /প্রতি\s*সপ্তাহ|সাপ্তাহিক|weekly|every\s*week|protisoptaho|proti\s*shoptaho/i.test(cleanText);
+                  const isDailyFallback = /প্রতিদিন|দৈনিক|রোজ|রোজই|daily|everyday|every\s*day|protidin|potidin|roj|sob\s*din|shob\s*din/i.test(cleanText);
+                  finalRepeat = isMonthlyFallback ? 'Monthly' : (isWeeklyFallback ? 'Weekly' : (isDailyFallback ? 'Daily' : 'Once'));
+                }
 
-                const isOneTimeMedTask =
-                  /(?:নিতে|কিনতে|আনতে|nite|kinte|ante|buy|pick\s*up)/i.test(cleanText) ||
-                  (/\b(?:আজ|আজকে|কাল|কালকে|আগামীকাল|aj|ajke|kal|kalke|today|tomorrow)\b/i.test(cleanText) &&
-                    !/প্রতিদিন|দৈনিক|রোজ|daily|everyday|every\s*day|protidin|roj/i.test(cleanText));
-                const isDaily = (!isMonthly && !isWeekly) && ((isMedicine && !isOneTimeMedTask) ||
-                                /প্রতিদিন|দৈনিক|রোজ|রোজই|daily|everyday|every\s*day|protidin|potidin|roj|sob\s*din|shob\s*din/i.test(cleanText) ||
-                                aiResponse.data.repeat === 'Daily');
+                const isMonthly = finalRepeat === 'Monthly';
+                const isWeekly = finalRepeat === 'Weekly';
+                const isDaily = finalRepeat === 'Daily';
 
                 const isSehri = /সেহরি|সাহরি|সেহেরি|সাহেরি|রোজা|রমজান|sehri|sahari|seheri|saheri|romjan|ramadan/i.test(cleanTitle) ||
                                 /সেহরি|সাহরি|সেহেরি|সাহেরি|রোজা|রমজান|sehri|sahari|seheri|saheri|romjan|ramadan/i.test(cleanText);
 
                 const isWakeup = isSehri || aiResponse.data.category === 'wakeup' || aiResponse.data.category === 'alarm' || /ঘুম|ঘুমের|ঘুমিয়ে|ঘুমাবো|ঘুমাব|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|ডেকে|ডাকা|ডেকে দিও|ডেকে দাও|ডাকবা|উঠাবা|ঘুম ভাঙা|ঘুম ভাঙ্গানি/i.test(cleanTitle) || /ঘুম|wake|alarm|অ্যালার্ম|উঠা|উঠবো|উঠব|ডেকে|ঘুম ভাঙা/i.test(cleanText);
                 const finalCategory = isMedicine ? 'medicine' : (isWakeup ? 'wakeup' : (aiResponse.data.category || 'General'));
-                const finalRepeat = isMonthly ? 'Monthly' : (isWeekly ? 'Weekly' : (isDaily ? 'Daily' : (aiResponse.data.repeat || 'Once')));
 
                 let finalTitle = cleanTitle;
                 if (isSehri && (!finalTitle || /^(সেহরি|সাহরি|রমজান|romjan|sahari|sehri)$/i.test(finalTitle.trim()) || finalTitle.length < 5)) {
@@ -6944,8 +7026,10 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   break;
                 }
 
-                // 3. Calculate accurate target date using our enhanced weekday & date parser:
-                let calculatedDate = hasDateOrDay ? parseRelativeDate(cleanText, reminderTime) : reminderDate;
+                // 3. Trust Gemini's valid YYYY-MM-DD date first; only fall back to local parser if missing
+                let calculatedDate = hasValidAiDate
+                  ? reminderDate
+                  : (hasDateOrDay ? parseRelativeDate(cleanText, reminderTime) : reminderDate);
 
                 if (isMonthly) {
                   const bnToEnMap: Record<string, string> = { '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4', '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9' };
@@ -8515,25 +8599,77 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               ]
             });
 
+            let savedContact: any;
+            let wasUpdated = false;
             if (existingContact) {
               existingContact.name = contactName;
               existingContact.phone = cleanPhone;
               if (relationship) existingContact.relationship = relationship;
-              await existingContact.save();
-              await sendMetaWhatsAppMessage(
-                fromNumber,
-                `✏️ আপনার কনট্যাক্ট *${contactName}*-র নম্বর সফলভাবে আপডেট করা হয়েছে:\n\n📞 ${cleanPhone}\n\n💡 এখন থেকে "${contactName}-কে মেসেজ দাও..." বললে স্মৃতি স্বয়ংক্রিয়ভাবে এই নম্বরে বার্তা পাঠাবে।`
-              );
+              savedContact = await existingContact.save();
+              wasUpdated = true;
             } else {
-              await Contact.create({
+              savedContact = await Contact.create({
                 userId: user._id,
                 name: contactName,
                 phone: cleanPhone,
                 relationship: relationship
               });
+            }
+
+            // Save any birthday / anniversary / special wish dates attached to this contact
+            const rawSpecialDates: Array<{ type?: string; date?: string; title?: string }> = [];
+            if (Array.isArray(data.specialDates)) {
+              rawSpecialDates.push(...data.specialDates);
+            }
+            if (data.birthday) {
+              rawSpecialDates.push({ type: 'Birthday', date: String(data.birthday), title: `${contactName}-এর জন্মদিন` });
+            }
+            if (data.anniversary) {
+              rawSpecialDates.push({ type: 'Anniversary', date: String(data.anniversary), title: `${contactName}-এর বিবাহবার্ষিকী` });
+            }
+
+            const savedSpecialDateLabels: string[] = [];
+            for (const sd of rawSpecialDates) {
+              if (!sd?.date) continue;
+              const dateStr = String(sd.date).trim();
+              let parsedDate: Date | null = null;
+              if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+                const [y, m, d] = dateStr.split('-').map(Number);
+                parsedDate = new Date(Date.UTC(y, m - 1, d, 0, 0, 0));
+              } else {
+                const tmp = new Date(dateStr);
+                if (!isNaN(tmp.getTime())) parsedDate = tmp;
+              }
+              if (!parsedDate) continue;
+
+              const allowedTypes = ['Birthday', 'Anniversary', 'Custom', 'Other'];
+              const sdType = sd.type && allowedTypes.includes(sd.type) ? sd.type : 'Birthday';
+              const typeBn = sdType === 'Birthday' ? 'জন্মদিন 🎂' : sdType === 'Anniversary' ? 'বিবাহবার্ষিকী 💍' : 'বিশেষ দিন 🎉';
+              const sdTitle = (sd.title || `${contactName}-এর ${sdType === 'Birthday' ? 'জন্মদিন' : sdType === 'Anniversary' ? 'বিবাহবার্ষিকী' : 'বিশেষ দিন'}`).trim();
+
+              await SpecialDate.findOneAndUpdate(
+                { userId: user._id, contactId: savedContact._id, type: sdType },
+                { $set: { title: sdTitle, date: parsedDate, recurring: true } },
+                { upsert: true, new: true }
+              );
+
+              const dateLabelBn = parsedDate.toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+              savedSpecialDateLabels.push(`• ${typeBn}: *${dateLabelBn}*`);
+            }
+
+            const specialDateBlock = savedSpecialDateLabels.length > 0
+              ? `\n\n📅 *সংরক্ষিত বিশেষ তারিখ:*\n${savedSpecialDateLabels.join('\n')}\n🔔 _প্রতি বছর এই তারিখের ১ দিন আগে আমি আপনাকে মনে করিয়ে দেব যাতে আপনি চাইলে উইশ সেট করে রাখতে পারেন!_`
+              : '';
+
+            if (wasUpdated) {
               await sendMetaWhatsAppMessage(
                 fromNumber,
-                `💾 আপনার কনট্যাক্ট লিস্টে *${contactName}* সফলভাবে সেভ করা হয়েছে!\n\n📞 ${cleanPhone}\n\n💡 এখন থেকে "${contactName}-কে মেসেজ দাও..." বললে স্মৃতি স্বয়ংক্রিয়ভাবে এই নম্বরে বার্তা পাঠাবে।`
+                `✏️ আপনার কনট্যাক্ট *${contactName}*-র তথ্য সফলভাবে আপডেট করা হয়েছে:\n\n📞 ${cleanPhone}${specialDateBlock}\n\n💡 এখন থেকে "${contactName}-কে মেসেজ দাও..." বললে স্মৃতি স্বয়ংক্রিয়ভাবে এই নম্বরে বার্তা পাঠাবে।`
+              );
+            } else {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `💾 আপনার কনট্যাক্ট লিস্টে *${contactName}* সফলভাবে সেভ করা হয়েছে!\n\n📞 ${cleanPhone}${specialDateBlock}\n\n💡 এখন থেকে "${contactName}-কে মেসেজ দাও..." বললে স্মৃতি স্বয়ংক্রিয়ভাবে এই নম্বরে বার্তা পাঠাবে।`
               );
             }
             break;
@@ -8551,9 +8687,25 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   '📋 আপনার কনট্যাক্ট লিস্টে কোনো নম্বর সেভ করা নেই।\nনতুন নম্বর সেভ করতে লিখুন:\n"রনির নম্বর সেভ করো: 017XXXXXXXX"'
                 );
               } else {
+                const contactIds = contacts.map(c => c._id);
+                const allSds = await SpecialDate.find({ userId: user._id, contactId: { $in: contactIds } }).lean();
+                const sdByContact = new Map<string, any[]>();
+                for (const sd of allSds) {
+                  const k = String(sd.contactId);
+                  if (!sdByContact.has(k)) sdByContact.set(k, []);
+                  sdByContact.get(k)!.push(sd);
+                }
+
                 let msg = `👥 আপনার সংরক্ষিত কন্ট্যাক্টসমূহ (${contacts.length}টি):\n\n`;
                 contacts.forEach((c, idx) => {
-                  msg += `${idx + 1}. 👤 *${c.name}*\n   📞 ${c.phone} (${c.relationship || 'Friend'})\n\n`;
+                  const sds = sdByContact.get(String(c._id)) || [];
+                  const sdLines = sds.map(sd => {
+                    const icon = sd.type === 'Birthday' ? '🎂' : sd.type === 'Anniversary' ? '💍' : '🎉';
+                    const lbl = sd.type === 'Birthday' ? 'জন্মদিন' : sd.type === 'Anniversary' ? 'বিবাহবার্ষিকী' : sd.title;
+                    const dStr = new Date(sd.date).toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+                    return `\n   ${icon} ${lbl}: ${dStr}`;
+                  }).join('');
+                  msg += `${idx + 1}. 👤 *${c.name}*\n   📞 ${c.phone} (${c.relationship || 'Friend'})${sdLines}\n\n`;
                 });
                 msg += `💡 মেসেজ পাঠাতে লিখুন: "[নাম]-কে মেসেজ দাও যে [বার্তা]"`;
                 await sendMetaWhatsAppMessage(fromNumber, msg.trim());
@@ -8570,9 +8722,18 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             });
 
             if (matchedContact) {
+              const sds = await SpecialDate.find({ userId: user._id, contactId: matchedContact._id }).lean();
+              const sdText = sds.length > 0
+                ? '\n' + sds.map(sd => {
+                    const icon = sd.type === 'Birthday' ? '🎂' : sd.type === 'Anniversary' ? '💍' : '🎉';
+                    const lbl = sd.type === 'Birthday' ? 'জন্মদিন' : sd.type === 'Anniversary' ? 'বিবাহবার্ষিকী' : sd.title;
+                    const dStr = new Date(sd.date).toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+                    return `${icon} ${lbl}: ${dStr}`;
+                  }).join('\n')
+                : '';
               await sendMetaWhatsAppMessage(
                 fromNumber,
-                `👤 *${matchedContact.name}*\n📞 ফোন: ${matchedContact.phone}\n👥 সম্পর্ক: ${matchedContact.relationship || 'Friend'}\n\n💡 মেসেজ পাঠাতে লিখুন: "${matchedContact.name}-কে মেসেজ দাও যে [আপনার বার্তা]"`
+                `👤 *${matchedContact.name}*\n📞 ফোন: ${matchedContact.phone}\n👥 সম্পর্ক: ${matchedContact.relationship || 'Friend'}${sdText}\n\n💡 মেসেজ পাঠাতে লিখুন: "${matchedContact.name}-কে মেসেজ দাও যে [আপনার বার্তা]"`
               );
             } else {
               const salutation = user.honorific ? ` ${user.honorific}` : '';
@@ -8776,6 +8937,178 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             }
             const summary = await getInvestmentSummary(user._id);
             await sendMetaWhatsAppMessage(fromNumber, buildInvestmentSummaryMessage(summary));
+            break;
+          }
+
+          case 'add_sos_contact': {
+            const d = aiResponse.data || {};
+            let rawPhone = typeof d.phone === 'string' ? d.phone.trim() : '';
+            let contactName = typeof d.name === 'string' ? d.name.trim() : '';
+            let relation = typeof d.relation === 'string' && d.relation.trim() ? d.relation.trim() : 'অভিভাবক';
+
+            if (!rawPhone) {
+              const phoneInMsg = cleanText.match(/(?:01[3-9]\d{8}|\+?8801[3-9]\d{8})/);
+              if (phoneInMsg) rawPhone = phoneInMsg[0];
+            }
+
+            // If user gave a saved contact's name without a phone number (e.g. "রনিকে SOS-এ add করো"), look it up!
+            if (!rawPhone && contactName) {
+              const savedContact = await Contact.findOne({
+                userId: user._id,
+                name: { $regex: new RegExp(contactName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') },
+                phone: { $exists: true, $ne: '' }
+              });
+              if (savedContact?.phone) {
+                rawPhone = savedContact.phone;
+                if (!contactName) contactName = savedContact.name;
+              }
+            }
+
+            const cleanPhone = rawPhone ? normalizeMobile(rawPhone) : '';
+            if (!cleanPhone || !/^01[3-9]\d{8}$/.test(cleanPhone)) {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `⚠️ জরুরি (SOS) কন্টাক্ট যোগ করতে অনুগ্রহ করে সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন।\n\nউদাহরণ:\n_"017XXXXXXXX বাবা SOS এ অ্যাড করো"_`
+              );
+              break;
+            }
+
+            if (!contactName) contactName = relation !== 'অভিভাবক' ? relation : 'জরুরি অভিভাবক';
+
+            const existing = [...(user.emergencyContacts || [])];
+            const existingIdx = existing.findIndex(c => normalizeMobile(c.phone) === cleanPhone);
+            if (existingIdx >= 0) {
+              existing[existingIdx] = { name: contactName, phone: cleanPhone, relation };
+            } else {
+              existing.push({ name: contactName, phone: cleanPhone, relation });
+            }
+
+            await updateEmergencyProfile(user._id.toString(), { emergencyContacts: existing });
+            user.emergencyContacts = existing;
+
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `✅ *জরুরি (SOS) কন্টাক্ট সেভ হয়েছে!* 🛡️\n\n👤 *নাম:* ${contactName}\n📞 *নম্বর:* ${cleanPhone}\n🤝 *সম্পর্ক:* ${relation}\n📋 *মোট SOS কন্টাক্ট:* ${enToBnDigits(existing.length)} জন\n\n💡 বিপদের সময় শুধু লিখবেন *"SOS"* বা *"বাঁচাও"*—স্মৃতি স্বয়ংক্রিয়ভাবে আপনার জরুরি কন্টাক্টদের সতর্কবার্তা পাঠিয়ে দেবে!`
+            );
+            break;
+          }
+
+          case 'list_sos_contacts': {
+            const existing = user.emergencyContacts || [];
+            if (existing.length === 0) {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `🛡️ আপনার কোনো জরুরি (SOS) কন্টাক্ট এখনো সেভ করা নেই।\n\n💡 যোগ করতে লিখুন:\n_"017XXXXXXXX বাবা SOS এ অ্যাড করো"_`
+              );
+            } else {
+              const listLines = existing
+                .map((c, idx) => `${idx + 1}. 👤 *${c.name}* (${c.relation || 'অভিভাবক'})\n   📞 ${c.phone}`)
+                .join('\n\n');
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `🛡️ *আপনার জরুরি (SOS) কন্টাক্ট তালিকা (${enToBnDigits(existing.length)} জন):*\n\n${listLines}\n\n💡 কোনো নম্বর মুছতে লিখুন: _"SOS থেকে 017XXXXXXXX ডিলিট করো"_`
+              );
+            }
+            break;
+          }
+
+          case 'delete_sos_contact': {
+            const d = aiResponse.data || {};
+            const targetPhoneRaw = typeof d.phone === 'string' ? d.phone.trim() : (cleanText.match(/(?:01[3-9]\d{8}|\+?8801[3-9]\d{8})/)?.[0] || '');
+            const targetPhone = targetPhoneRaw ? normalizeMobile(targetPhoneRaw) : '';
+            const targetName = typeof d.name === 'string' ? d.name.trim().toLowerCase() : '';
+
+            const existing = [...(user.emergencyContacts || [])];
+            if (existing.length === 0) {
+              await sendMetaWhatsAppMessage(fromNumber, `🛡️ আপনার কোনো জরুরি (SOS) কন্টাক্ট সেভ করা নেই।`);
+              break;
+            }
+
+            const idx = existing.findIndex(c => {
+              if (targetPhone && normalizeMobile(c.phone) === targetPhone) return true;
+              if (targetName && (c.name.toLowerCase().includes(targetName) || (c.relation || '').toLowerCase().includes(targetName))) return true;
+              return false;
+            });
+
+            if (idx === -1) {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `⚠️ আপনার SOS কন্টাক্ট তালিকায় ওই নাম বা নম্বরটি পাওয়া যায়নি। তালিকা দেখতে লিখুন: *"SOS কন্টাক্ট দেখাও"*`
+              );
+              break;
+            }
+
+            const [removed] = existing.splice(idx, 1);
+            await updateEmergencyProfile(user._id.toString(), { emergencyContacts: existing });
+            user.emergencyContacts = existing;
+
+            await sendMetaWhatsAppMessage(
+              fromNumber,
+              `🗑️ *${removed.name}* (${removed.phone})-কে আপনার জরুরি (SOS) কন্টাক্ট তালিকা থেকে মুছে ফেলা হয়েছে।`
+            );
+            break;
+          }
+
+          case 'trigger_sos': {
+            // Extra safety guard: NEVER trigger an emergency alert if user is clearly adding/saving a phone number
+            if (/(?:01[3-9]\d{8}|\+?8801[3-9]\d{8})/.test(cleanText) && /(?:add|save|যোগ|সেভ|রাখো|এড)/i.test(cleanText)) {
+              const phoneMatch = cleanText.match(/(?:01[3-9]\d{8}|\+?8801[3-9]\d{8})/)!;
+              const cleanPhone = normalizeMobile(phoneMatch[0]);
+              const existing = [...(user.emergencyContacts || [])];
+              if (!existing.some(c => normalizeMobile(c.phone) === cleanPhone)) {
+                existing.push({ name: 'জরুরি অভিভাবক', phone: cleanPhone, relation: 'অভিভাবক' });
+                await updateEmergencyProfile(user._id.toString(), { emergencyContacts: existing });
+                user.emergencyContacts = existing;
+              }
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `✅ *জরুরি (SOS) কন্টাক্ট সেভ হয়েছে!* 🛡️\n\n📞 *নম্বর:* ${cleanPhone}\n\n💡 বিপদের সময় শুধু লিখবেন *"SOS"* বা *"বাঁচাও"*!`
+              );
+              break;
+            }
+
+            const sosResult = await triggerSosAlert({
+              userId: user._id.toString(),
+              source: 'whatsapp',
+              note: cleanText
+            });
+
+            if (sosResult.totalContacts > 0) {
+              const isSelfContact = (user.emergencyContacts || []).some(c => normalizeMobile(c.phone) === normalizeMobile(fromNumber));
+              if (!isSelfContact) {
+                const contactNames = (user.emergencyContacts || []).map(c => `${c.name} (${c.phone})`).join('\n• ');
+                const voiceCallLine = sosResult.callsPlacedCount > 0
+                  ? `\n📞 *${sosResult.callsPlacedCount} জন জরুরি কন্টাক্টকে সরাসরি ভয়েস কলও পাঠানো হয়েছে!*`
+                  : sosResult.contactsNotifiedCount > 0
+                    ? `\n⏳ *৫ মিনিটের মধ্যে কোনো সাড়া না এলে ওই নম্বরগুলোতে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল চলে যাবে।* 📞`
+                    : '';
+                await sendMetaWhatsAppMessage(
+                  fromNumber,
+                  `🚨 *জরুরি বিপদকালীন অ্যালার্ট (SOS) সক্রিয় করা হয়েছে!* 🚨\n\n✅ আপনার *${sosResult.contactsNotifiedCount} জন জরুরি কন্টাক্টকে* হোয়াটসঅ্যাপে সতর্কবার্তা পাঠানো হয়েছে:${voiceCallLine}\n• ${contactNames}\n\n🚔 *জাতীয় জরুরি সেবা:* ৯৯৯ (999) - পুলিশ, অ্যাম্বুলেন্স, ফায়ার সার্ভিস\n🛡️ *নারী ও শিশু নির্যাতন প্রতিরোধ সেল:* ১০৯ (109)\n🚑 *জাতীয় স্বাস্থ্য বাতায়ন:* ১৬২৬৩ (16263)\n\n_শান্ত থাকুন। আপনি একা নন! বিপদ কেটে গেলে লিখুন: "আমি এখন নিরাপদ"_ 🤲`
+                );
+              }
+            } else {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `🚨 *জরুরি সতর্কতা!* 🚨\n\nআপনার স্মৃতি একাউন্টে কোনো *জরুরি অভিভাবক/কন্টাক্ট সেভ করা নেই*!\n\n👉 *অবিলম্বে সরাসরি কল করুন:*\n🚔 *জাতীয় জরুরি সেবা:* ৯৯৯ (পুলিশ, অ্যাম্বুলেন্স, ফায়ার)\n🛡️ *নারী ও শিশু সহায়তা সেল:* ১০৯\n\n💡 জরুরি কন্টাক্ট সেভ করতে লিখুন:\n_"017XXXXXXXX বাবা SOS এ অ্যাড করো"_`
+              );
+            }
+            break;
+          }
+
+          case 'resolve_sos': {
+            const resolved = await resolveSosAlert(user._id.toString());
+            if (resolved) {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `✅ *আলহামদুলিল্লাহ! আপনার জরুরি অ্যালার্ট সফলভাবে বন্ধ করা হয়েছে।*\n\nআপনার কন্টাক্টদের আপনি নিরাপদ থাকার বার্তা পাঠানো হয়েছে। ভালো থাকুন, নিরাপদে থাকুন! 🤲`
+              );
+            } else {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `✅ আপনার কোনো সক্রিয় SOS অ্যালার্ট নেই। আপনি নিরাপদ থাকায় আমরা আনন্দিত! 😊`
+              );
+            }
             break;
           }
 

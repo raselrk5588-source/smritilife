@@ -2,9 +2,11 @@ import mongoose from 'mongoose';
 import Reminder from '../models/Reminder';
 import Wish from '../models/Wish';
 import User from '../models/User';
+import Contact from '../models/Contact';
+import SpecialDate from '../models/SpecialDate';
 import { deliverWishCard, sendMetaWhatsAppTemplate, getOccasionImageUrl, getOccasionTitle } from './wishDeliveryService';
 import { formatTime12Hour } from './aiWhatsAppService';
-import { sendMetaWhatsAppButtons, userReminderState } from '../controllers/whatsappController';
+import { sendMetaWhatsAppButtons, userReminderState, userSpecialDateWishPromptState } from '../controllers/whatsappController';
 import { getRamadanTimes, RAMADAN_DUAS } from './ramadanService';
 import { sendMeetingPreReminder, sendMeetingFinalAlert } from './meetingService';
 import Pregnancy from '../models/Pregnancy';
@@ -1083,11 +1085,110 @@ export const startReminderScheduler = () => {
     }
   };
 
+  // 1-Day-Before Special Date (Birthday / Anniversary) Reminder with Wish Scheduling Offer
+  const checkAndSendSpecialDatePreReminders = async () => {
+    if (mongoose.connection.readyState !== 1) return;
+
+    try {
+      const now = new Date();
+      const dhakaHour = parseInt(
+        now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Dhaka', hour12: false, hour: '2-digit' }),
+        10
+      );
+      // Send pre-reminders during daytime hours (9:00 AM - 10:00 PM Bangladesh Time)
+      if (isNaN(dhakaHour) || dhakaHour < 9 || dhakaHour > 22) return;
+
+      // Compute tomorrow's date in Asia/Dhaka
+      const todayDhakaStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+      const [tY, tM, tD] = todayDhakaStr.split('-').map(Number);
+      const tomorrowUtc = new Date(Date.UTC(tY, tM - 1, tD + 1, 0, 0, 0));
+      const tomorrowYear = tomorrowUtc.getUTCFullYear();
+      const tomorrowMonth = tomorrowUtc.getUTCMonth() + 1; // 1-12
+      const tomorrowDay = tomorrowUtc.getUTCDate(); // 1-31
+      const tomorrowDateStr = `${tomorrowYear}-${String(tomorrowMonth).padStart(2, '0')}-${String(tomorrowDay).padStart(2, '0')}`;
+      const tomorrowBnDate = tomorrowUtc.toLocaleDateString('bn-BD', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC'
+      });
+
+      const candidates = await SpecialDate.find({
+        lastRemindedYear: { $ne: tomorrowYear }
+      }).lean();
+
+      for (const sd of candidates) {
+        if (!sd.date) continue;
+        const d = new Date(sd.date);
+        if (isNaN(d.getTime())) continue;
+
+        const sdMonth = d.getUTCMonth() + 1;
+        const sdDay = d.getUTCDate();
+        const sdYear = d.getUTCFullYear();
+
+        const isMatch = sd.recurring !== false
+          ? (sdMonth === tomorrowMonth && sdDay === tomorrowDay)
+          : (sdYear === tomorrowYear && sdMonth === tomorrowMonth && sdDay === tomorrowDay);
+
+        if (!isMatch) continue;
+
+        // Atomically claim so this reminder only fires ONCE per year even across restarts
+        const claimed = await SpecialDate.findOneAndUpdate(
+          { _id: sd._id, lastRemindedYear: { $ne: tomorrowYear } },
+          { $set: { lastRemindedYear: tomorrowYear } }
+        );
+        if (!claimed) continue;
+
+        const u = await User.findById(sd.userId);
+        const targetNumber = u?.whatsapp || u?.mobile;
+        if (!u || !targetNumber) continue;
+
+        const linkedContact = sd.contactId ? await Contact.findById(sd.contactId).lean().catch(() => null) : null;
+        const contactName = linkedContact?.name || sd.title.replace(/(?:-এর|এর)?\s*(?:জন্মদিন|বিবাহবার্ষিকী|বিশেষ দিন|birthday|anniversary)$/i, '').trim() || sd.title;
+        const contactPhone = linkedContact?.phone || undefined;
+
+        const sdTypeLower = String(sd.type || 'Birthday').toLowerCase();
+        const occasion: 'birthday' | 'anniversary' | 'custom' =
+          sdTypeLower === 'birthday' ? 'birthday' :
+          sdTypeLower === 'anniversary' ? 'anniversary' : 'custom';
+        const occasionLabelBn =
+          occasion === 'birthday' ? 'জন্মদিন 🎂' :
+          occasion === 'anniversary' ? 'বিবাহবার্ষিকী 💍' : 'বিশেষ দিন 🎉';
+
+        const salutation = u.honorific ? ` ${u.honorific}` : '';
+        const preMsg =
+          `🎉 *আগামীকাল বিশেষ দিন${salutation}!* 🗓️\n\n` +
+          `আগামীকাল *${contactName}*-এর *${occasionLabelBn}* (${tomorrowBnDate})!\n` +
+          (contactPhone ? `📞 নম্বর: ${contactPhone}\n` : '') +
+          `\n💌 আপনি কি তার জন্য এখনই একটি অ্যানিমেটেড উইশ কার্ড সেট করে রাখতে চান? তাহলে আমি সময়মতো স্বয়ংক্রিয়ভাবে পাঠিয়ে দেব!\n\n` +
+          `👉 *"হ্যাঁ"* লিখলে আগামীকাল রাত ১২:০০ টায় সেট করে রাখব (অথবা সময় বলুন, যেমন: *"হ্যাঁ, সকাল ৯টায় পাঠিও"*)। না চাইলে *"না"* লিখুন।`;
+
+        // Store 24h pending wish offer state so user's simple reply ("হ্যাঁ" / "হ্যাঁ সকাল ৯টায়") schedules the Wish!
+        userSpecialDateWishPromptState.set(u._id.toString(), {
+          specialDateId: String(sd._id),
+          contactId: linkedContact ? String(linkedContact._id) : undefined,
+          contactName,
+          contactPhone,
+          occasion,
+          occasionLabelBn,
+          eventDateStr: tomorrowDateStr,
+          expiresAt: Date.now() + 24 * 60 * 60 * 1000
+        });
+
+        await sendWhatsAppAlert(targetNumber, preMsg);
+        console.log(`🎂 [SpecialDateScheduler] Sent 1-day-before reminder for "${sd.title}" to ${targetNumber}`);
+      }
+    } catch (err) {
+      console.error('[SpecialDateScheduler] Error checking 1-day-before special date reminders:', err);
+    }
+  };
+
   // Run on startup
   setTimeout(checkAndDispatchReminders, 2000);
   setTimeout(checkAndSendNightlyFollowUp, 10000);
   setTimeout(checkAndDispatchRamadanAlerts, 3000);
   setTimeout(checkAndDispatchPregnancyAlerts, 15000);
+  setTimeout(checkAndSendSpecialDatePreReminders, 12000);
 
   // Clock-aligned dispatcher: Synchronized strictly to clock boundaries (:00.000, :15.000, :30.000, :45.000)
   // Guarantees that at the exact minute turnover (e.g. 12:00:00), reminders fire immediately with zero second delay!
@@ -1109,6 +1210,8 @@ export const startReminderScheduler = () => {
   setInterval(checkAndSendNightlyFollowUp, 120000);
   // Check weekly pregnancy milestones every 15 minutes
   setInterval(checkAndDispatchPregnancyAlerts, 15 * 60 * 1000);
+  // Check 1-day-before birthday/anniversary reminders every 15 minutes
+  setInterval(checkAndSendSpecialDatePreReminders, 15 * 60 * 1000);
   // Check active alarm ringers every 5 seconds (for rapid 15s rings)
   setInterval(checkAndFireAlarmRingers, 5000);
 };

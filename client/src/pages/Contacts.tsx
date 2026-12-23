@@ -1,12 +1,19 @@
 import { useState, useEffect, useRef } from 'react';
 import { 
   Search, Plus, Phone, Trash2, ArrowLeft, 
-  Upload, UserPlus, Smartphone, MessageSquare, 
-  X, Check, AlertCircle, Info, ExternalLink
+  UserPlus, Smartphone, MessageSquare, 
+  X, Info, Pencil, Cake, Heart, Calendar
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { fetchWithAuth } from '../utils/api';
+
+interface ContactSpecialDate {
+  _id?: string;
+  type: 'Birthday' | 'Anniversary' | 'Custom' | 'Other' | string;
+  title: string;
+  date: string;
+}
 
 interface ContactItem {
   _id: string;
@@ -16,8 +23,22 @@ interface ContactItem {
   email?: string;
   relationship: string;
   notes?: string;
+  specialDates?: ContactSpecialDate[];
   createdAt?: string;
 }
+
+const toInputDate = (iso?: string): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toISOString().split('T')[0];
+};
+
+const formatSpecialDateBn = (iso: string): string => {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+};
 
 export default function Contacts() {
   const [contacts, setContacts] = useState<ContactItem[]>([]);
@@ -26,18 +47,53 @@ export default function Contacts() {
   
   // Modals & Sheets
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
   const [showMethodsInfo, setShowMethodsInfo] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Form states
-  const [formData, setFormData] = useState({
+  const emptyForm = {
     name: '',
     nickname: '',
     phone: '',
     email: '',
     relationship: 'Friend',
-    notes: ''
-  });
+    notes: '',
+    birthday: '',
+    anniversary: '',
+    customDateTitle: '',
+    customDate: ''
+  };
+
+  // Form states
+  const [formData, setFormData] = useState(emptyForm);
+
+  const openAddModal = () => {
+    setEditingContactId(null);
+    setFormData(emptyForm);
+    setIsAddModalOpen(true);
+  };
+
+  const openEditModal = (c: ContactItem) => {
+    const sds = c.specialDates || [];
+    const bday = sds.find(sd => sd.type === 'Birthday');
+    const anniv = sds.find(sd => sd.type === 'Anniversary');
+    const custom = sds.find(sd => sd.type !== 'Birthday' && sd.type !== 'Anniversary');
+
+    setEditingContactId(c._id);
+    setFormData({
+      name: c.name || '',
+      nickname: c.nickname || '',
+      phone: c.phone || '',
+      email: c.email || '',
+      relationship: c.relationship || 'Friend',
+      notes: c.notes || '',
+      birthday: toInputDate(bday?.date),
+      anniversary: toInputDate(anniv?.date),
+      customDateTitle: custom?.title || '',
+      customDate: toInputDate(custom?.date)
+    });
+    setIsAddModalOpen(true);
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -61,7 +117,7 @@ export default function Contacts() {
     fetchContacts();
   }, []);
 
-  // Handle single contact creation
+  // Handle contact creation & editing (including Birthday / Anniversary / Custom Special Date)
   const handleSaveContact = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name.trim() || !formData.phone.trim()) {
@@ -69,25 +125,56 @@ export default function Contacts() {
       return;
     }
 
+    const specialDates: Array<{ type: string; date: string; title?: string }> = [];
+    if (formData.birthday) {
+      specialDates.push({
+        type: 'Birthday',
+        date: formData.birthday,
+        title: `${formData.name.trim()}-এর জন্মদিন`
+      });
+    }
+    if (formData.anniversary) {
+      specialDates.push({
+        type: 'Anniversary',
+        date: formData.anniversary,
+        title: `${formData.name.trim()}-এর বিবাহবার্ষিকী`
+      });
+    }
+    if (formData.customDate) {
+      specialDates.push({
+        type: 'Custom',
+        date: formData.customDate,
+        title: formData.customDateTitle.trim() || `${formData.name.trim()}-এর বিশেষ দিন`
+      });
+    }
+
+    const payload = {
+      name: formData.name.trim(),
+      nickname: formData.nickname.trim() || undefined,
+      phone: formData.phone.trim(),
+      email: formData.email.trim() || undefined,
+      relationship: formData.relationship,
+      notes: formData.notes.trim() || undefined,
+      specialDates
+    };
+
     try {
       setIsSubmitting(true);
-      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/contacts`, {
-        method: 'POST',
+      const isEdit = Boolean(editingContactId);
+      const url = isEdit
+        ? `${import.meta.env.VITE_API_URL}/contacts/${editingContactId}`
+        : `${import.meta.env.VITE_API_URL}/contacts`;
+      const res = await fetchWithAuth(url, {
+        method: isEdit ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
+        body: JSON.stringify(payload)
       });
 
       if (res.ok) {
-        toast.success(`'${formData.name}' সফলভাবে সেভ হয়েছে!`);
+        toast.success(isEdit ? `'${formData.name}' সফলভাবে আপডেট হয়েছে!` : `'${formData.name}' সফলভাবে সেভ হয়েছে!`);
         setIsAddModalOpen(false);
-        setFormData({
-          name: '',
-          nickname: '',
-          phone: '',
-          email: '',
-          relationship: 'Friend',
-          notes: ''
-        });
+        setEditingContactId(null);
+        setFormData(emptyForm);
         fetchContacts();
       } else {
         const data = await res.json();
@@ -267,7 +354,7 @@ export default function Contacts() {
             <Info className="w-4 h-4" />
           </button>
           <button 
-            onClick={() => setIsAddModalOpen(true)}
+            onClick={openAddModal}
             className="flex items-center space-x-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 rounded-full text-xs font-semibold shadow-sm transition-all shadow-emerald-200 active:scale-95"
           >
             <Plus className="w-4 h-4" />
@@ -348,7 +435,7 @@ export default function Contacts() {
               <span>ফোন কন্ট্যাক্ট / .vcf ইম্পোর্ট</span>
             </button>
             <button 
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={openAddModal}
               className="flex-1 flex items-center justify-center space-x-2 bg-emerald-600 hover:bg-emerald-700 text-white py-2 px-3 rounded-xl text-xs font-semibold shadow-2xs transition-all active:scale-98"
             >
               <UserPlus className="w-3.5 h-3.5" />
@@ -393,7 +480,7 @@ export default function Contacts() {
               নতুন কন্ট্যাক্ট যোগ করুন অথবা হোয়াটসঅ্যাপে কারো নাম ও নম্বর লিখে স্মৃতিকে মেসেজ পাঠান!
             </p>
             <button 
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={openAddModal}
               className="mt-4 bg-emerald-600 text-white text-xs font-semibold px-4 py-2 rounded-xl shadow-xs"
             >
               কন্ট্যাক্ট যোগ করুন
@@ -433,6 +520,33 @@ export default function Contacts() {
                           </span>
                         )}
                       </div>
+                      {c.specialDates && c.specialDates.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-1.5">
+                          {c.specialDates.map((sd, i) => {
+                            const isBday = sd.type === 'Birthday';
+                            const isAnniv = sd.type === 'Anniversary';
+                            const dateBn = formatSpecialDateBn(sd.date);
+                            return (
+                              <span
+                                key={sd._id || i}
+                                title="এই তারিখের ১ দিন আগে স্মৃতি আপনাকে মনে করিয়ে দেবে"
+                                className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                                  isBday
+                                    ? 'bg-pink-50 text-pink-700 border border-pink-100'
+                                    : isAnniv
+                                    ? 'bg-rose-50 text-rose-700 border border-rose-100'
+                                    : 'bg-amber-50 text-amber-700 border border-amber-100'
+                                }`}
+                              >
+                                {isBday ? <Cake className="w-2.5 h-2.5" /> : isAnniv ? <Heart className="w-2.5 h-2.5" /> : <Calendar className="w-2.5 h-2.5" />}
+                                <span>
+                                  {isBday ? 'জন্মদিন' : isAnniv ? 'বিবাহবার্ষিকী' : sd.title}: {dateBn}
+                                </span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                       {c.notes && (
                         <p className="text-[10px] text-slate-400 truncate mt-0.5">
                           {c.notes}
@@ -463,6 +577,13 @@ export default function Contacts() {
                       </>
                     )}
                     <button 
+                      onClick={() => openEditModal(c)}
+                      className="w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 hover:bg-indigo-100 flex items-center justify-center transition-colors"
+                      title="এডিট করুন"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button 
                       onClick={() => handleDeleteContact(c._id, c.name)}
                       className="w-8 h-8 rounded-full bg-slate-50 text-slate-400 hover:text-red-500 hover:bg-red-50 flex items-center justify-center transition-colors"
                       title="মুছে ফেলুন"
@@ -477,17 +598,24 @@ export default function Contacts() {
         )}
       </div>
 
-      {/* Add Contact Modal */}
+      {/* Add / Edit Contact Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-md rounded-3xl p-5 shadow-xl border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl p-5 shadow-xl border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h2 className="font-bold text-slate-800 text-sm flex items-center space-x-2">
-                <UserPlus className="w-4 h-4 text-emerald-600" />
-                <span>নতুন কন্ট্যাক্ট যোগ করুন</span>
+                {editingContactId ? (
+                  <Pencil className="w-4 h-4 text-indigo-600" />
+                ) : (
+                  <UserPlus className="w-4 h-4 text-emerald-600" />
+                )}
+                <span>{editingContactId ? 'কন্ট্যাক্ট এডিট করুন' : 'নতুন কন্ট্যাক্ট যোগ করুন'}</span>
               </h2>
               <button 
-                onClick={() => setIsAddModalOpen(false)}
+                onClick={() => {
+                  setIsAddModalOpen(false);
+                  setEditingContactId(null);
+                }}
                 className="text-slate-400 hover:text-slate-600 p-1 rounded-full"
               >
                 <X className="w-5 h-5" />
@@ -554,6 +682,70 @@ export default function Contacts() {
                 />
               </div>
 
+              {/* Special Dates Section (Birthday / Anniversary / Custom) */}
+              <div className="bg-slate-50/80 border border-slate-100 rounded-2xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
+                    <Cake className="w-3.5 h-3.5 text-pink-500" />
+                    <span>বিশেষ তারিখ (ঐচ্ছিক)</span>
+                  </span>
+                  <span className="text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full font-medium">
+                    ১ দিন আগে রিমাইন্ডার
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      🎂 জন্মদিন (Birthday)
+                    </label>
+                    <input
+                      type="date"
+                      value={formData.birthday}
+                      onChange={e => setFormData({ ...formData, birthday: e.target.value })}
+                      className="w-full text-xs px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      💍 বিবাহবার্ষিকী
+                    </label>
+                    <input
+                      type="date"
+                      value={formData.anniversary}
+                      onChange={e => setFormData({ ...formData, anniversary: e.target.value })}
+                      className="w-full text-xs px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      🎉 অন্য বিশেষ দিনের নাম
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="যেমন: প্রমোশন / বিশেষ দিন"
+                      value={formData.customDateTitle}
+                      onChange={e => setFormData({ ...formData, customDateTitle: e.target.value })}
+                      className="w-full text-xs px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      📅 তারিখ
+                    </label>
+                    <input
+                      type="date"
+                      value={formData.customDate}
+                      onChange={e => setFormData({ ...formData, customDate: e.target.value })}
+                      className="w-full text-xs px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   ইমেইল (ঐচ্ছিক)
@@ -583,7 +775,10 @@ export default function Contacts() {
               <div className="pt-2 flex items-center space-x-2">
                 <button 
                   type="button"
-                  onClick={() => setIsAddModalOpen(false)}
+                  onClick={() => {
+                    setIsAddModalOpen(false);
+                    setEditingContactId(null);
+                  }}
                   className="flex-1 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
                 >
                   বাতিল
@@ -593,7 +788,11 @@ export default function Contacts() {
                   disabled={isSubmitting}
                   className="flex-1 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors shadow-sm disabled:opacity-50"
                 >
-                  {isSubmitting ? 'সেভ হচ্ছে...' : 'কন্ট্যাক্ট সেভ করুন'}
+                  {isSubmitting
+                    ? 'সেভ হচ্ছে...'
+                    : editingContactId
+                    ? 'পরিবর্তন সেভ করুন'
+                    : 'কন্ট্যাক্ট সেভ করুন'}
                 </button>
               </div>
             </form>
