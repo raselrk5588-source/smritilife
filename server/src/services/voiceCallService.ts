@@ -555,21 +555,19 @@ export const buildSosVoiceScript = (params: {
   locationHint?: string;
   note?: string;
 }): string => {
-  const cleanName = formatTextForBanglaSpeech(params.userName || '') || 'আপনার প্রিয়জন';
-  const cleanLocation = params.locationHint ? formatTextForBanglaSpeech(params.locationHint).slice(0, 80) : '';
-  const rawNote = (params.note || '').trim();
-  const isGenericSosNote = /^(?:sos|এসওএস|বাঁচাও|বাচাও|বাঁচান|বাচান|bachao|help|help\s*me|help\s*koro|হেল্প|হেল্প\s*(?:করো|করুন|মি)|সাহায্য|সাহায্য\s*(?:করো|করুন|চাই)|বিপদ|জরুরি|ইমার্জেন্সি|emergency)[!.\s\?।]*$/i.test(rawNote);
-  const cleanNote = rawNote && !isGenericSosNote ? formatTextForBanglaSpeech(rawNote).slice(0, 80) : '';
+  const sanitize = (s: string) =>
+    formatTextForBanglaSpeech(s || '')
+      .replace(/[!@#$%^&*()_+={}\[\]|\\:;"'<>?/]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-  let script = `জরুরি সতর্কতা! আমি স্মৃতি লাইফ থেকে বলছি। ${cleanName} এই মুহূর্তে বিপদে আছেন এবং আপনার জরুরি সাহায্য প্রয়োজন।`;
-  if (cleanLocation) {
-    script += ` তাঁর অবস্থান, ${cleanLocation}।`;
-  }
-  if (cleanNote) {
-    script += ` তাঁর বার্তা, ${cleanNote}।`;
-  }
-  script += ` দয়া করে এখনই তাঁর সঙ্গে যোগাযোগ করুন এবং হোয়াটসঅ্যাপে পাঠানো লোকেশনটি দেখুন। আবার বলছি, ${cleanName} জরুরি সাহায্য চেয়েছেন।`;
-  return script;
+  const cleanName = sanitize(params.userName || '').slice(0, 28) || 'আপনার প্রিয়জন';
+  const cleanLocation = params.locationHint ? sanitize(params.locationHint).slice(0, 30) : '';
+
+  // Keep concise (<170 chars) and punctuation-safe (only '।' and ',', no '!')
+  // matching the exact format of working AwajDigital direct-tts alarm calls.
+  const locClause = cleanLocation ? ` অবস্থান, ${cleanLocation}।` : '';
+  return `আসসালামু আলাইকুম। স্মৃতি লাইফ থেকে জরুরি কল। ${cleanName} বিপদে আছেন এবং আপনার সাহায্য প্রয়োজন।${locClause} এখনই তাঁর সাথে যোগাযোগ করুন। ধন্যবাদ।`;
 };
 
 /**
@@ -728,7 +726,7 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
         request_id: fallbackReqId,
         sender,
         phone_numbers: validPhones,
-        texts: validPhones.map(() => finalScriptText)
+        texts: validPhones.map(() => scriptText)
       },
       3
     );
