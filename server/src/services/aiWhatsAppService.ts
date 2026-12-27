@@ -1261,6 +1261,22 @@ Possible actions:
    - "category"?: "food" | "transport" | "health" | "bills" | "shopping" | "education" | "entertainment" | "other"
    - "filterItem"?: string
 
+20a. set_expense_budget:
+   When the user wants to set, update, or disable their monthly spending budget / expense limit.
+   Examples:
+   - "মাসিক বাজেট ১৫০০০ টাকা" / "maser budget 15k" / "set monthly budget 15000" -> action: "set_expense_budget", data: { "amount": 15000 }
+   - "এই মাসে ১৫০০০ টাকার মধ্যে খরচ করব" -> action: "set_expense_budget", data: { "amount": 15000 }
+   - "মাসিক বাজেট ২০০০০ টাকা, ৮০% হলে অ্যালার্ট দিও" -> action: "set_expense_budget", data: { "amount": 20000, "alertPercent": 80 }
+   - "বাজেট বন্ধ করো" -> action: "set_expense_budget", data: { "amount": 0 }
+   Fields in "data":
+   - "amount": number (exact positive amount, or 0 to disable)
+   - "alertPercent"?: number (optional 10-100, default 80)
+
+20b. expense_budget_query:
+   When the user asks how much monthly budget or balance is left for spending.
+   Examples:
+   - "আমার বাজেট কত বাকি" / "budget koto baki ache" / "মাসের বাজেটের কী অবস্থা" -> action: "expense_budget_query", data: {}
+
 21. log_investment:
    When the user invests money into a business, shop, stock/share market, property, FDR/DPS/sanchaypatra, partnership, crypto, or any venture.
    Examples in Bengali/Banglish/English:

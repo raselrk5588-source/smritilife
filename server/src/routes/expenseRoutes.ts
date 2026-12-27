@@ -1,6 +1,13 @@
 import express, { Request, Response } from 'express';
 import Expense from '../models/Expense';
-import { recordExpense, getExpenseSummary, detectExpenseCategory, getExpenseCategoryById } from '../services/expenseService';
+import User from '../models/User';
+import {
+  recordExpense,
+  getExpenseSummary,
+  getUserBudgetStatus,
+  detectExpenseCategory,
+  getExpenseCategoryById
+} from '../services/expenseService';
 
 const router = express.Router();
 
@@ -37,12 +44,65 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/expenses/summary - Today & Monthly Summary with Breakdown
+// GET /api/expenses/summary - Today & Monthly Summary with Breakdown & Budget
 router.get('/summary', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id || (req as any).user?._id;
     const summary = await getExpenseSummary(userId);
     res.json({ success: true, summary });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// GET /api/expenses/budget - Get monthly expense budget & current balance status
+router.get('/budget', async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id;
+    const summary = await getExpenseSummary(userId);
+    res.json({ success: true, budget: summary.budget });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// PUT /api/expenses/budget - Set, update, or clear (0) monthly expense budget
+router.put('/budget', async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id;
+    const { monthlyBudget, alertPercent } = req.body;
+
+    const parsedBudget = monthlyBudget === '' || monthlyBudget === null || monthlyBudget === undefined
+      ? 0
+      : Number(monthlyBudget);
+
+    if (isNaN(parsedBudget) || parsedBudget < 0) {
+      return res.status(400).json({ success: false, message: 'সঠিক মাসিক বাজেটের পরিমাণ দিন (০ বা তার বেশি)' });
+    }
+
+    const updateFields: Record<string, number> = {
+      monthlyExpenseBudget: Math.round(parsedBudget)
+    };
+
+    if (alertPercent !== undefined && alertPercent !== null && alertPercent !== '') {
+      const parsedAlert = Number(alertPercent);
+      if (isNaN(parsedAlert) || parsedAlert < 10 || parsedAlert > 100) {
+        return res.status(400).json({ success: false, message: 'সতর্কতার শতাংশ ১০% থেকে ১০০%-এর মধ্যে হতে হবে' });
+      }
+      updateFields.expenseBudgetAlertPercent = Math.round(parsedAlert);
+    }
+
+    await User.findByIdAndUpdate(userId, { $set: updateFields });
+    const summary = await getExpenseSummary(userId);
+    const budget = await getUserBudgetStatus(userId, summary.monthTotal);
+
+    res.json({
+      success: true,
+      budget,
+      message: parsedBudget > 0
+        ? 'মাসিক বাজেট সফলভাবে সেট হয়েছে!'
+        : 'মাসিক বাজেট বন্ধ করা হয়েছে।'
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message });
   }

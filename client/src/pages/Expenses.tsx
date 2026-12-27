@@ -15,7 +15,10 @@ import {
   PieChart,
   Search,
   ChevronRight,
-  Pencil
+  Pencil,
+  AlertTriangle,
+  Target,
+  ShieldCheck
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { fetchWithAuth } from '../utils/api';
@@ -41,6 +44,17 @@ interface CategorySummary {
   percentage: number;
 }
 
+interface BudgetStatus {
+  monthlyBudget: number;
+  alertPercent: number;
+  spent: number;
+  remaining: number;
+  usedPercent: number;
+  status: 'unset' | 'ok' | 'warning' | 'exceeded';
+  daysRemainingInMonth: number;
+  safeDailyAverage: number;
+}
+
 interface ExpenseSummary {
   todayExpenses: ExpenseItem[];
   todayTotal: number;
@@ -48,6 +62,7 @@ interface ExpenseSummary {
   monthTotal: number;
   monthCount: number;
   categoryBreakdown: CategorySummary[];
+  budget?: BudgetStatus;
   dateStr: string;
 }
 
@@ -112,7 +127,94 @@ export default function Expenses() {
   const [editDate, setEditDate] = useState('');
   const [editSubmitting, setEditSubmitting] = useState(false);
 
-  const fetchExpenses = async () => {
+  // Monthly Budget Modal State
+  const [isBudgetModalOpen, setIsBudgetModalOpen] = useState(false);
+  const [budgetInput, setBudgetInput] = useState('');
+  const [budgetAlertPercent, setBudgetAlertPercent] = useState('80');
+  const [budgetSubmitting, setBudgetSubmitting] = useState(false);
+
+  const checkBudgetToast = (budget?: BudgetStatus | null) => {
+    if (!budget || budget.status === 'unset') return;
+    if (budget.status === 'exceeded') {
+      toast.error(
+        `🚨 মাসিক বাজেট অতিক্রম করেছে! (অতিরিক্ত ৳${Math.round(Math.abs(budget.remaining)).toLocaleString('en-IN')})`,
+        { duration: 5000 }
+      );
+    } else if (budget.status === 'warning') {
+      toast(
+        `সতর্কতা: মাসিক বাজেটের ${budget.usedPercent}% খরচ হয়েছে! বাকি ৳${Math.round(budget.remaining).toLocaleString('en-IN')}`,
+        { icon: '⚠️', duration: 4500 }
+      );
+    }
+  };
+
+  const openBudgetModal = () => {
+    const b = summary?.budget;
+    setBudgetInput(b && b.monthlyBudget > 0 ? String(b.monthlyBudget) : '');
+    setBudgetAlertPercent(String(b?.alertPercent || 80));
+    setIsBudgetModalOpen(true);
+  };
+
+  const handleSaveBudget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = budgetInput.trim() === '' ? 0 : Number(budgetInput);
+    if (isNaN(parsed) || parsed < 0) {
+      toast.error('সঠিক মাসিক বাজেটের পরিমাণ দিন');
+      return;
+    }
+
+    try {
+      setBudgetSubmitting(true);
+      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/expenses/budget`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          monthlyBudget: parsed,
+          alertPercent: Number(budgetAlertPercent) || 80
+        })
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        toast.success(data.message || 'মাসিক বাজেট আপডেট হয়েছে! 🎯');
+        setSummary(prev => prev ? { ...prev, budget: data.budget } : prev);
+        setIsBudgetModalOpen(false);
+        if (parsed > 0) {
+          checkBudgetToast(data.budget);
+        }
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.message || 'বাজেট সেভ করতে সমস্যা হয়েছে');
+      }
+    } catch {
+      toast.error('সমস্যা হয়েছে, পরে চেষ্টা করুন');
+    } finally {
+      setBudgetSubmitting(false);
+    }
+  };
+
+  const handleDisableBudget = async () => {
+    try {
+      setBudgetSubmitting(true);
+      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/expenses/budget`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ monthlyBudget: 0 })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        toast.success('মাসিক বাজেট বন্ধ করা হয়েছে');
+        setSummary(prev => prev ? { ...prev, budget: data.budget } : prev);
+        setIsBudgetModalOpen(false);
+      }
+    } catch {
+      toast.error('সমস্যা হয়েছে');
+    } finally {
+      setBudgetSubmitting(false);
+    }
+  };
+
+  const fetchExpenses = async (triggerAlertCheck = false) => {
     try {
       setLoading(true);
       const [listRes, summaryRes] = await Promise.all([
@@ -128,6 +230,9 @@ export default function Expenses() {
       if (summaryRes.ok) {
         const sumData = await summaryRes.json();
         setSummary(sumData.summary || null);
+        if (triggerAlertCheck) {
+          checkBudgetToast(sumData.summary?.budget);
+        }
       }
     } catch (err) {
       toast.error('খরচের হিসাব লোড করতে সমস্যা হয়েছে');
@@ -169,7 +274,7 @@ export default function Expenses() {
         setNewNotes('');
         setNewDate('');
         setIsAddModalOpen(false);
-        fetchExpenses();
+        fetchExpenses(true);
       } else {
         toast.error('খরচ যুক্ত করতে ব্যর্থ হয়েছে');
       }
@@ -219,7 +324,7 @@ export default function Expenses() {
       if (res.ok) {
         toast.success('খরচের হিসাব আপডেট হয়েছে! ✏️');
         setEditingExpense(null);
-        fetchExpenses();
+        fetchExpenses(true);
       } else {
         const err = await res.json().catch(() => ({}));
         toast.error(err.message || 'আপডেট করতে ব্যর্থ হয়েছে');
@@ -425,6 +530,156 @@ export default function Expenses() {
             </div>
           </div>
         </div>
+
+        {/* Monthly Budget & Alert Tracker Card */}
+        {summary?.budget && summary.budget.status !== 'unset' ? (() => {
+          const b = summary.budget;
+          const isExceeded = b.status === 'exceeded';
+          const isWarning = b.status === 'warning';
+          const progressWidth = Math.min(100, Math.max(0, b.usedPercent));
+          const cardBorder = isExceeded
+            ? 'border-rose-300 bg-rose-50/40'
+            : isWarning
+              ? 'border-amber-300 bg-amber-50/40'
+              : 'border-emerald-200 bg-white';
+          const barColor = isExceeded
+            ? 'bg-gradient-to-r from-rose-500 to-red-600'
+            : isWarning
+              ? 'bg-gradient-to-r from-amber-400 to-orange-500'
+              : 'bg-gradient-to-r from-emerald-500 to-teal-500';
+          const badgeClass = isExceeded
+            ? 'bg-rose-100 text-rose-700 border-rose-200'
+            : isWarning
+              ? 'bg-amber-100 text-amber-800 border-amber-200'
+              : 'bg-emerald-100 text-emerald-700 border-emerald-200';
+          const badgeText = isExceeded
+            ? '🚨 বাজেট অতিক্রম'
+            : isWarning
+              ? '⚠️ সতর্কতা'
+              : '✅ নিরাপদ';
+
+          return (
+            <div className={`rounded-3xl p-4 md:p-5 shadow-sm border ${cardBorder} space-y-3`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className={`w-8 h-8 rounded-full flex items-center justify-center ${isExceeded ? 'bg-rose-100 text-rose-600' : isWarning ? 'bg-amber-100 text-amber-600' : 'bg-emerald-100 text-[#0A7756]'}`}>
+                    {isExceeded || isWarning ? <AlertTriangle className="w-4 h-4" /> : <Target className="w-4 h-4" />}
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <span>মাসিক বাজেট ও ব্যালেন্স</span>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badgeClass}`}>
+                        {badgeText}
+                      </span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 font-medium">
+                      সতর্কতা অ্যালার্ট: {b.alertPercent}% খরচ হলেই সতর্ক করা হবে
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={openBudgetModal}
+                  className="px-3 py-1.5 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer transition shadow-xs"
+                >
+                  <Pencil className="w-3 h-3" />
+                  <span>পরিবর্তন</span>
+                </button>
+              </div>
+
+              {/* Budget Stats Grid */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="bg-white/90 rounded-2xl p-2.5 border border-slate-100">
+                  <span className="text-[10px] font-bold text-slate-500 block">মাসিক বাজেট</span>
+                  <span className="text-sm md:text-base font-black text-slate-900 font-mono">
+                    ৳{Math.round(b.monthlyBudget).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="bg-white/90 rounded-2xl p-2.5 border border-slate-100">
+                  <span className="text-[10px] font-bold text-slate-500 block">মোট খরচ ({b.usedPercent}%)</span>
+                  <span className={`text-sm md:text-base font-black font-mono ${isExceeded ? 'text-rose-600' : isWarning ? 'text-amber-700' : 'text-slate-900'}`}>
+                    ৳{Math.round(b.spent).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="bg-white/90 rounded-2xl p-2.5 border border-slate-100">
+                  <span className="text-[10px] font-bold text-slate-500 block">
+                    {b.remaining >= 0 ? 'অবশিষ্ট ব্যালেন্স' : 'অতিরিক্ত খরচ'}
+                  </span>
+                  <span className={`text-sm md:text-base font-black font-mono ${b.remaining < 0 ? 'text-rose-600' : isWarning ? 'text-amber-700' : 'text-emerald-700'}`}>
+                    ৳{Math.round(Math.abs(b.remaining)).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Progress Bar with Alert Threshold Marker */}
+              <div className="space-y-1.5">
+                <div className="relative w-full h-3.5 bg-slate-200/80 rounded-full overflow-hidden shadow-inner">
+                  <div
+                    style={{ width: `${progressWidth}%` }}
+                    className={`h-full rounded-full transition-all duration-500 ${barColor}`}
+                  />
+                  <div
+                    title={`সতর্কতা লেভেল: ${b.alertPercent}%`}
+                    style={{ left: `${b.alertPercent}%` }}
+                    className="absolute top-0 bottom-0 w-0.5 bg-slate-700/60"
+                  />
+                </div>
+
+                <div className={`text-xs font-semibold px-3 py-2 rounded-2xl flex items-center gap-2 ${
+                  isExceeded
+                    ? 'bg-rose-100/80 text-rose-800'
+                    : isWarning
+                      ? 'bg-amber-100/80 text-amber-900'
+                      : 'bg-emerald-50 text-emerald-800'
+                }`}>
+                  {isExceeded ? (
+                    <>
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        আপনার মাসিক বাজেট <strong>৳{Math.round(Math.abs(b.remaining)).toLocaleString('en-IN')}</strong> অতিক্রম করেছে! খরচ নিয়ন্ত্রণ করুন।
+                      </span>
+                    </>
+                  ) : isWarning ? (
+                    <>
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        বাজেটের <strong>{b.usedPercent}%</strong> খরচ হয়ে গেছে! বাকি {b.daysRemainingInMonth} দিনে দৈনিক গড়ে <strong>৳{b.safeDailyAverage.toLocaleString('en-IN')}</strong>-এর মধ্যে রাখুন।
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      <span>
+                        নিরাপদ সীমায় আছেন। বাকি {b.daysRemainingInMonth} দিনে দৈনিক গড়ে <strong>৳{b.safeDailyAverage.toLocaleString('en-IN')}</strong> পর্যন্ত খরচ করতে পারবেন।
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })() : (
+          <div className="bg-gradient-to-r from-emerald-50 to-teal-50 rounded-3xl p-4 border border-dashed border-emerald-300 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-[#0A7756] flex items-center justify-center shrink-0">
+                <Target className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">মাসিক খরচের বাজেট সেট করুন</h3>
+                <p className="text-xs text-slate-600">
+                  যেমন ৳১৫,০০০ নির্ধারণ করে রাখুন — কত খরচ হলো, কত বাকি আছে এবং ৮০% পার হলেই অ্যালার্ট পাবেন!
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={openBudgetModal}
+              className="px-4 py-2 rounded-full bg-[#0A7756] hover:bg-[#086146] text-white font-bold text-xs shadow-sm transition cursor-pointer shrink-0 flex items-center gap-1.5"
+            >
+              <Target className="w-3.5 h-3.5" />
+              <span>বাজেট সেট করুন</span>
+            </button>
+          </div>
+        )}
 
         {/* Category Breakdown Progress Bar Section */}
         {summary && summary.categoryBreakdown.length > 0 && (
@@ -945,6 +1200,99 @@ export default function Expenses() {
                 >
                   <Check className="w-4 h-4 stroke-[3]" />
                   <span>{editSubmitting ? 'আপডেট হচ্ছে...' : 'পরিবর্তন সেভ করুন'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Monthly Budget Modal */}
+      {isBudgetModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-slate-100 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/50">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-full bg-emerald-100 text-[#0A7756] flex items-center justify-center">
+                  <Target className="w-4 h-4" />
+                </div>
+                <h3 className="text-sm font-black text-slate-900">মাসিক খরচের বাজেট</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBudgetModalOpen(false)}
+                className="w-8 h-8 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveBudget} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  মাসিক বাজেটের পরিমাণ (টাকা)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="100"
+                  placeholder="যেমন: 15000"
+                  value={budgetInput}
+                  onChange={(e) => setBudgetInput(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-sm font-bold font-mono focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30"
+                  required
+                />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {[10000, 15000, 20000, 30000, 50000].map(preset => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setBudgetInput(String(preset))}
+                      className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-100 hover:text-[#0A7756] text-[11px] font-bold text-slate-600 transition cursor-pointer"
+                    >
+                      ৳{preset.toLocaleString('en-IN')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  আগাম সতর্কতার লেভেল (%)
+                </label>
+                <select
+                  value={budgetAlertPercent}
+                  onChange={(e) => setBudgetAlertPercent(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#0A7756]/30 cursor-pointer"
+                >
+                  <option value="50">৫০% খরচ হলে সতর্ক করো</option>
+                  <option value="70">৭০% খরচ হলে সতর্ক করো</option>
+                  <option value="80">৮০% খরচ হলে সতর্ক করো (প্রস্তাবিত)</option>
+                  <option value="90">৯০% খরচ হলে সতর্ক করো</option>
+                </select>
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  💡 হোয়াটসঅ্যাপেও লিখতে পারেন: <span className="font-semibold text-slate-700">"মাসিক বাজেট ১৫০০০ টাকা"</span> বা <span className="font-semibold text-slate-700">"বাজেট কত বাকি"</span>
+                </p>
+              </div>
+
+              <div className="pt-1 flex items-center gap-2">
+                {summary?.budget && summary.budget.monthlyBudget > 0 && (
+                  <button
+                    type="button"
+                    disabled={budgetSubmitting}
+                    onClick={handleDisableBudget}
+                    className="px-3.5 py-2.5 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs transition cursor-pointer disabled:opacity-50"
+                  >
+                    বন্ধ করুন
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={budgetSubmitting}
+                  className="flex-1 py-2.5 rounded-2xl bg-[#0A7756] hover:bg-[#086146] active:scale-95 text-white font-bold text-xs shadow-md shadow-[#0A7756]/20 transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Check className="w-4 h-4 stroke-[3]" />
+                  <span>{budgetSubmitting ? 'সেভ হচ্ছে...' : 'বাজেট সেভ করুন'}</span>
                 </button>
               </div>
             </form>

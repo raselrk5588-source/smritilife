@@ -33,6 +33,8 @@ export interface IUser extends Document {
   bloodGroup?: string;
   emergencyContacts?: IEmergencyContact[];
   medicalNotes?: string;
+  monthlyExpenseBudget?: number;
+  expenseBudgetAlertPercent?: number;
   ramadanAlerts?: {
     enabled?: boolean;
     sehriAlert?: boolean;
@@ -80,6 +82,8 @@ const UserSchema: Schema = new Schema(
       }
     ],
     medicalNotes: { type: String, default: '' },
+    monthlyExpenseBudget: { type: Number, default: 0, min: 0 },
+    expenseBudgetAlertPercent: { type: Number, default: 80, min: 10, max: 100 },
     ramadanAlerts: {
       enabled: { type: Boolean, default: false },
       sehriAlert: { type: Boolean, default: false },

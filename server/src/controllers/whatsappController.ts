@@ -46,6 +46,9 @@ import {
   parseExpenseInput,
   recordExpense,
   getExpenseSummary,
+  getUserBudgetStatus,
+  computeExpenseBudgetStatus,
+  formatBudgetAlertBlock,
   getExpenseSummaryForDate,
   getExpenseSummaryForMonth,
   getExpenseSummaryForRange,
@@ -5807,12 +5810,18 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                     filterIcon
                   );
                 } else {
+                  const nowDhaka = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+                  const [curYear, curMonth] = nowDhaka.split('-').map(Number);
+                  const budget = year === curYear && month === curMonth
+                    ? await getUserBudgetStatus(user._id, mSummary.monthTotal)
+                    : null;
                   reply = buildMonthlyExpenseQueryMessage(
                     mSummary.monthTotal,
                     mSummary.monthCount,
                     mSummary.categoryBreakdown,
                     periodLabel,
-                    mSummary.monthExpenses
+                    mSummary.monthExpenses,
+                    budget
                   );
                 }
 
@@ -5928,13 +5937,15 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                 expiresAt: Date.now() + 15 * 60 * 1000
               });
               const cat = detectExpenseCategory(parsedExpense.title);
+              const budget = await getUserBudgetStatus(user._id, dSummary.monthTotal, expDate);
               const reply = buildExpenseLoggedMessage(
                 parsedExpense.title,
                 parsedExpense.amount,
                 cat,
                 dSummary.dateTotal,
                 dSummary.monthTotal,
-                parsedExpense.dateLabelBn
+                parsedExpense.dateLabelBn,
+                budget
               );
               await sendMetaWhatsAppMessage(
                 fromNumber,
@@ -8012,13 +8023,15 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                 expiresAt: Date.now() + 15 * 60 * 1000
               });
               const cat = detectExpenseCategory(expenseFromNote.title);
+              const budget = await getUserBudgetStatus(user._id, dSummary.monthTotal, expDate);
               const expReply = buildExpenseLoggedMessage(
                 expenseFromNote.title,
                 expenseFromNote.amount,
                 cat,
                 dSummary.dateTotal,
                 dSummary.monthTotal,
-                expenseFromNote.dateLabelBn
+                expenseFromNote.dateLabelBn,
+                budget
               );
               await sendMetaWhatsAppMessage(fromNumber, expReply);
               break;
@@ -8101,7 +8114,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                     summary.monthCount,
                     summary.categoryBreakdown,
                     'চলতি মাসের',
-                    summary.monthExpenses
+                    summary.monthExpenses,
+                    summary.budget
                   );
                 }
               } else if (fallbackExpense.queryType === 'range' && fallbackExpense.rangeDays) {
@@ -8769,13 +8783,15 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                 expiresAt: Date.now() + 15 * 60 * 1000
               });
               const cat = getExpenseCategoryById(saved.category, saved.title);
+              const budget = await getUserBudgetStatus(user._id, dSummary.monthTotal, expDate);
               const reply = buildExpenseLoggedMessage(
                 saved.title,
                 saved.amount,
                 cat,
                 dSummary.dateTotal,
                 dSummary.monthTotal,
-                dSummary.dateLabelBn || dateLabelBn
+                dSummary.dateLabelBn || dateLabelBn,
+                budget
               );
               await sendMetaWhatsAppMessage(fromNumber, reply);
             } else {
@@ -8815,12 +8831,14 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   filterIcon
                 );
               } else {
+                const budget = await getUserBudgetStatus(user._id, mSummary.monthTotal);
                 reply = buildMonthlyExpenseQueryMessage(
                   mSummary.monthTotal,
                   mSummary.monthCount,
                   mSummary.categoryBreakdown,
                   periodLabel,
-                  mSummary.monthExpenses
+                  mSummary.monthExpenses,
+                  budget
                 );
               }
               if (mSummary.monthExpenses.length > 0) {
@@ -8864,6 +8882,80 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                 expiresAt: Date.now() + 15 * 60 * 1000
               });
               await sendMetaWhatsAppMessage(fromNumber, reply);
+            }
+            break;
+          }
+
+          case 'set_expense_budget': {
+            const rawAmount = Number(aiResponse.data?.amount);
+            const rawAlertPercent = aiResponse.data?.alertPercent !== undefined ? Number(aiResponse.data.alertPercent) : undefined;
+
+            if (isNaN(rawAmount) || rawAmount < 0) {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                aiResponse.replyText || 'মাসিক বাজেটের সঠিক পরিমাণ লিখুন। যেমন: "মাসিক বাজেট ১৫০০০ টাকা"'
+              );
+              break;
+            }
+
+            const updateFields: Record<string, number> = {
+              monthlyExpenseBudget: Math.round(rawAmount)
+            };
+            if (rawAlertPercent !== undefined && !isNaN(rawAlertPercent) && rawAlertPercent >= 10 && rawAlertPercent <= 100) {
+              updateFields.expenseBudgetAlertPercent = Math.round(rawAlertPercent);
+            }
+
+            await User.findByIdAndUpdate(user._id, { $set: updateFields });
+            const summary = await getExpenseSummary(user._id);
+            const budget = computeExpenseBudgetStatus(
+              Math.round(rawAmount),
+              updateFields.expenseBudgetAlertPercent ?? user.expenseBudgetAlertPercent,
+              summary.monthTotal
+            );
+
+            if (budget.monthlyBudget <= 0) {
+              await sendMetaWhatsAppMessage(fromNumber, '✅ আপনার মাসিক খরচের বাজেট বন্ধ করা হয়েছে।');
+            } else {
+              const alertBlock = formatBudgetAlertBlock(budget);
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `✅ *মাসিক খরচের বাজেট সেট হয়েছে!*\n\n` +
+                `🎯 *মাসিক বাজেট:* ${formatTaka(budget.monthlyBudget)}\n` +
+                `📅 *চলতি মাসের মোট খরচ:* ${formatTaka(budget.spent)}\n` +
+                `🔔 *সতর্কতা লেভেল:* ${enToBnDigits(budget.alertPercent)}% খরচ হলেই অ্যালার্ট পাবেন` +
+                `${alertBlock}\n\n` +
+                `🌐 বিস্তারিত দেখতে: https://smritilife.com/app/expenses`
+              );
+            }
+            break;
+          }
+
+          case 'expense_budget_query': {
+            const summary = await getExpenseSummary(user._id);
+            const budget = summary.budget;
+            if (!budget || budget.status === 'unset') {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `🎯 আপনার কোনো *মাসিক খরচের বাজেট* এখনো সেট করা নেই!\n\n` +
+                `📅 *চলতি মাসের মোট খরচ:* ${formatTaka(summary.monthTotal)}\n\n` +
+                `💡 বাজেট সেট করতে লিখুন:\n_"মাসিক বাজেট ১৫০০০ টাকা"_`
+              );
+            } else {
+              const statusEmoji = budget.status === 'exceeded' ? '🚨' : budget.status === 'warning' ? '⚠️' : '✅';
+              const balanceLine = budget.remaining >= 0
+                ? `💵 *অবশিষ্ট ব্যালেন্স:* ${formatTaka(budget.remaining)}`
+                : `❗ *অতিরিক্ত খরচ:* ${formatTaka(Math.abs(budget.remaining))}`;
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                `${statusEmoji} *মাসিক বাজেট ও ব্যালেন্স রিপোর্ট*\n\n` +
+                `🎯 *মাসিক বাজেট:* ${formatTaka(budget.monthlyBudget)}\n` +
+                `💸 *এখন পর্যন্ত খরচ:* ${formatTaka(budget.spent)} (${enToBnDigits(budget.usedPercent)}%)\n` +
+                `${balanceLine}\n` +
+                (budget.remaining > 0
+                  ? `📆 *বাকি ${enToBnDigits(budget.daysRemainingInMonth)} দিনে দৈনিক নিরাপদ গড়:* ${formatTaka(budget.safeDailyAverage)}\n`
+                  : '') +
+                `\n🌐 বিস্তারিত হিসাব: https://smritilife.com/app/expenses`
+              );
             }
             break;
           }

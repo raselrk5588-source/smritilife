@@ -1,5 +1,116 @@
 import Expense, { IExpense } from '../models/Expense';
+import User from '../models/User';
 import mongoose from 'mongoose';
+
+export interface ExpenseBudgetStatus {
+  monthlyBudget: number;
+  alertPercent: number;
+  spent: number;
+  remaining: number;
+  usedPercent: number;
+  status: 'unset' | 'ok' | 'warning' | 'exceeded';
+  daysRemainingInMonth: number;
+  safeDailyAverage: number;
+}
+
+/**
+ * Compute monthly expense budget balance and alert status using Asia/Dhaka date boundaries.
+ */
+export const computeExpenseBudgetStatus = (
+  monthlyBudgetRaw: number | undefined | null,
+  alertPercentRaw: number | undefined | null,
+  monthSpent: number,
+  referenceDate: Date = new Date()
+): ExpenseBudgetStatus => {
+  const monthlyBudget = Math.max(0, Number(monthlyBudgetRaw) || 0);
+  const parsedAlert = Number(alertPercentRaw);
+  const alertPercent = !isNaN(parsedAlert) && parsedAlert >= 10 && parsedAlert <= 100 ? Math.round(parsedAlert) : 80;
+  const spent = Math.max(0, Number(monthSpent) || 0);
+
+  const dhakaDateStr = referenceDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+  const [y, m, d] = dhakaDateStr.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  const daysRemainingInMonth = Math.max(1, lastDay - d + 1);
+
+  if (monthlyBudget <= 0) {
+    return {
+      monthlyBudget: 0,
+      alertPercent,
+      spent,
+      remaining: 0,
+      usedPercent: 0,
+      status: 'unset',
+      daysRemainingInMonth,
+      safeDailyAverage: 0
+    };
+  }
+
+  const remaining = monthlyBudget - spent;
+  const usedPercent = Math.round((spent / monthlyBudget) * 100);
+  const status: ExpenseBudgetStatus['status'] =
+    remaining < 0 || usedPercent >= 100
+      ? 'exceeded'
+      : usedPercent >= alertPercent
+        ? 'warning'
+        : 'ok';
+  const safeDailyAverage = remaining > 0 ? Math.floor(remaining / daysRemainingInMonth) : 0;
+
+  return {
+    monthlyBudget,
+    alertPercent,
+    spent,
+    remaining,
+    usedPercent,
+    status,
+    daysRemainingInMonth,
+    safeDailyAverage
+  };
+};
+
+/**
+ * Fetch a user's saved monthly budget and compute current status against monthTotal.
+ */
+export const getUserBudgetStatus = async (
+  userId: string | mongoose.Types.ObjectId,
+  monthSpent: number,
+  referenceDate: Date = new Date()
+): Promise<ExpenseBudgetStatus> => {
+  const user = await User.findById(userId)
+    .select('monthlyExpenseBudget expenseBudgetAlertPercent')
+    .lean();
+  return computeExpenseBudgetStatus(
+    user?.monthlyExpenseBudget,
+    user?.expenseBudgetAlertPercent,
+    monthSpent,
+    referenceDate
+  );
+};
+
+/**
+ * Format budget balance & alert block for WhatsApp expense replies.
+ */
+export const formatBudgetAlertBlock = (budget?: ExpenseBudgetStatus | null): string => {
+  if (!budget || budget.status === 'unset' || budget.monthlyBudget <= 0) {
+    return '';
+  }
+
+  if (budget.status === 'exceeded') {
+    const overAmount = Math.abs(budget.remaining);
+    return `\n\n🚨 *মাসিক বাজেট অতিক্রম করেছে!*\n` +
+           `🎯 *বাজেট:* ${formatTaka(budget.monthlyBudget)} | *খরচ:* ${enToBnDigits(budget.usedPercent)}%\n` +
+           (overAmount > 0
+             ? `❗ *অতিরিক্ত খরচ:* ${formatTaka(overAmount)}`
+             : `❗ *অবশিষ্ট:* ${formatTaka(0)}`);
+  }
+
+  if (budget.status === 'warning') {
+    return `\n\n⚠️ *বাজেট সতর্কতা!* আপনার মাসিক বাজেটের *${enToBnDigits(budget.usedPercent)}%* খরচ হয়ে গেছে!\n` +
+           `🎯 *বাজেট:* ${formatTaka(budget.monthlyBudget)} | *বাকি:* ${formatTaka(budget.remaining)}\n` +
+           `📆 বাকি ${enToBnDigits(budget.daysRemainingInMonth)} দিনে দৈনিক নিরাপদ গড়: *${formatTaka(budget.safeDailyAverage)}*`;
+  }
+
+  return `\n🎯 *বাজেট:* ${formatTaka(budget.monthlyBudget)} | *বাকি:* ${formatTaka(budget.remaining)} (${enToBnDigits(budget.usedPercent)}% খরচ)`;
+};
 
 export interface ParsedExpense {
   isQuery: boolean;
@@ -1222,6 +1333,8 @@ export const getExpenseSummary = async (userId: string | mongoose.Types.ObjectId
     percentage: monthTotal > 0 ? Math.round((data.amount / monthTotal) * 100) : 0
   })).sort((a, b) => b.amount - a.amount);
 
+  const budget = await getUserBudgetStatus(userId, monthTotal, targetDate);
+
   return {
     todayExpenses,
     todayTotal,
@@ -1230,6 +1343,7 @@ export const getExpenseSummary = async (userId: string | mongoose.Types.ObjectId
     monthTotal,
     monthCount: monthExpenses.length,
     categoryBreakdown,
+    budget,
     dateStr: dhakaDateStr
   };
 };
@@ -1243,16 +1357,19 @@ export const buildExpenseLoggedMessage = (
   category: { nameBn: string; icon: string },
   dayTotal: number,
   monthTotal: number,
-  dateLabelBn?: string
+  dateLabelBn?: string,
+  budget?: ExpenseBudgetStatus | null
 ): string => {
   const isBackdated = dateLabelBn && !dateLabelBn.includes('আজ');
   const displayTitle = toBanglaExpenseTitle(title) || title;
+  const budgetBlock = formatBudgetAlertBlock(budget);
   return `✅ *খরচ যুক্ত হয়েছে!*\n` +
          `${category.icon} *খাত:* ${displayTitle} (${category.nameBn})\n` +
          `💰 *পরিমাণ:* ${formatTaka(amount)}\n` +
          (isBackdated ? `📅 *তারিখ:* ${dateLabelBn}\n` : '') +
          `\n📊 *${dateLabelBn || 'আজকের'} মোট খরচ:* ${formatTaka(dayTotal)}\n` +
-         `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}\n\n` +
+         `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}` +
+         `${budgetBlock}\n\n` +
          `💡 হিসাব দেখতে লিখুন: "${isBackdated ? 'গতকালের' : 'আজকের'} খরচ কত"`;
 };
 
@@ -1369,10 +1486,14 @@ export const buildMonthlyExpenseQueryMessage = (
   monthCount: number,
   categoryBreakdown: Array<{ nameBn: string; icon: string; amount: number; percentage: number }>,
   monthLabelBn: string = 'চলতি মাসের',
-  monthExpenses?: IExpense[]
+  monthExpenses?: IExpense[],
+  budget?: ExpenseBudgetStatus | null
 ): string => {
   if (monthCount === 0) {
-    return `📅 *${monthLabelBn} খরচের হিসাব খাতা*\n\n${monthLabelBn} এখনও কোনো খরচ এন্ট্রি নেই।\n\n💡 খরচ যোগ করতে লিখুন: যেমন "লাঞ্চ ১২০ টাকা"`;
+    const emptyBudgetBlock = budget && budget.status !== 'unset'
+      ? `\n🎯 *মাসিক বাজেট:* ${formatTaka(budget.monthlyBudget)} | *বাকি:* ${formatTaka(budget.remaining)}\n`
+      : '';
+    return `📅 *${monthLabelBn} খরচের হিসাব খাতা*\n\n${monthLabelBn} এখনও কোনো খরচ এন্ট্রি নেই।${emptyBudgetBlock}\n\n💡 খরচ যোগ করতে লিখুন: যেমন "লাঞ্চ ১২০ টাকা"`;
   }
 
   let itemsSection = '';
@@ -1399,12 +1520,15 @@ export const buildMonthlyExpenseQueryMessage = (
     .map(c => `• ${c.icon} ${c.nameBn}: *${formatTaka(c.amount)}* (${enToBnDigits(c.percentage)}%)`)
     .join('\n');
 
+  const budgetBlock = formatBudgetAlertBlock(budget);
+
   return `📅 *${monthLabelBn} খরচের হিসাব খাতা*\n\n` +
          itemsSection +
          `📊 *খাতভিত্তিক বিভাজন:*\n` +
          `${breakdownList}\n\n` +
          `──────────────\n` +
-         `💰 *মোট খরচ:* ${formatTaka(monthTotal)} (${enToBnDigits(monthCount)}টি এন্ট্রি)\n\n` +
+         `💰 *মোট খরচ:* ${formatTaka(monthTotal)} (${enToBnDigits(monthCount)}টি এন্ট্রি)` +
+         `${budgetBlock}\n\n` +
          `🌐 সম্পূর্ণ গ্রাফ ও খাতা দেখতে: https://smritilife.com/app/expenses`;
 };
 
