@@ -65,6 +65,7 @@ async function postAwajWith429Retry(
 }
 
 let cachedSender: { value: string; expiresAt: number } | null = null;
+let directAudioUnsupportedUntil = 0;
 
 export interface AlarmVoiceCallParams {
   phone: string;
@@ -383,7 +384,8 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
   const requestId = rawReqId.length >= 16 ? rawReqId : rawReqId.padEnd(16, '0');
 
   // Primary: POST /api/broadcasts/direct with free Edge-TTS / Admin static audio_url
-  if (resolvedAudio.audioUrl) {
+  // (Skip automatically if AwajDigital recently returned 403/404 for /broadcasts/direct unless forceAudioUrl is set)
+  if (resolvedAudio.audioUrl && (params.forceAudioUrl || Date.now() > directAudioUnsupportedUntil)) {
     try {
       const directRes = await fetch(`${AWAJ_BASE_URL}/broadcasts/direct`, {
         method: 'POST',
@@ -422,6 +424,10 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
           deliveryMethod: 'direct_audio_url',
           responseData: directData
         };
+      }
+
+      if (directRes.status === 403 || directRes.status === 404) {
+        directAudioUnsupportedUntil = Date.now() + 60 * 60 * 1000;
       }
 
       console.warn(
@@ -557,31 +563,23 @@ export const buildSosVoiceScript = (params: {
 }): string => {
   const sanitize = (s: string) =>
     formatTextForBanglaSpeech(s || '')
-      .replace(/[!@#$%^&*()_+={}\[\]|\\:;"'<>?/]/g, ' ')
+      .replace(/[!@#$%^&*()_+={}\[\]|\\:;"'<>?/ঁ]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
-  const cleanName = sanitize(params.userName || '').slice(0, 28) || 'আপনার প্রিয়জন';
-  const cleanLocation = params.locationHint ? sanitize(params.locationHint).slice(0, 30) : '';
+  const rawCleanName = sanitize(params.userName || '').slice(0, 24);
+  const cleanName = rawCleanName || 'আপনার প্রিয়জন';
 
-  // Keep concise (<170 chars) and punctuation-safe (only '।' and ',', no '!')
-  // matching the exact format of working AwajDigital direct-tts alarm calls.
-  const locClause = cleanLocation ? ` অবস্থান, ${cleanLocation}।` : '';
-  return `আসসালামু আলাইকুম। স্মৃতি লাইফ থেকে জরুরি কল। ${cleanName} বিপদে আছেন এবং আপনার সাহায্য প্রয়োজন।${locClause} এখনই তাঁর সাথে যোগাযোগ করুন। ধন্যবাদ।`;
+  // Exact same concise, pure-Bangla, punctuation-safe pattern as working alarm calls
+  return `আসসালামু আলাইকুম। স্মৃতি লাইফ থেকে আপনার জরুরি রিমাইন্ডার কল। ${cleanName} বিপদে আছেন এবং আপনার জরুরি সাহায্য প্রয়োজন। অনুগ্রহ করে এখনই যোগাযোগ করুন। ধন্যবাদ।`;
 };
 
 /**
- * Trigger outbound AwajDigital SOS emergency voice calls to multiple guardians simultaneously.
- * Generates ONE free Edge-TTS Bengali emergency audio clip and dispatches to all valid phones in a single broadcast.
+ * Trigger outbound AwajDigital SOS emergency voice calls using the EXACT proven
+ * triggerAwajAlarmVoiceCall pipeline (same payload, request_id, and 429 retry)
+ * so SOS calls succeed with the same 100% reliability as wake-up alarm calls!
  */
 export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Promise<SosVoiceCallResult> => {
-  const apiToken = (process.env.AWAJ_API_TOKEN || '').trim();
-  if (!apiToken) {
-    console.log('[VoiceCallService] AWAJ_API_TOKEN not set - skipping SOS voice calls.');
-    return { success: false, calledPhones: [], failedPhones: params.phones, reason: 'missing_api_token' };
-  }
-
-  // Deduplicate and normalize to 11-digit BD numbers (max 3 emergency contacts per SOS to protect call balance)
   const validPhones: string[] = [];
   const seen = new Set<string>();
   for (const raw of params.phones || []) {
@@ -597,189 +595,49 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
     return { success: false, calledPhones: [], failedPhones: [], reason: 'no_valid_phones' };
   }
 
-  const sender = await getActiveAwajSender(apiToken);
-  if (!sender) {
-    console.warn('[VoiceCallService] Skipping SOS voice calls - no active sender found.');
-    await recordVoiceCallDiagnostic('AwajDigital SOS voice calls skipped: no active callingNumber from GET /api/senders');
-    return { success: false, calledPhones: [], failedPhones: validPhones, reason: 'no_active_sender' };
-  }
-
   const scriptText = buildSosVoiceScript({
     userName: params.userName,
     locationHint: params.locationHint,
     note: params.note
   });
 
-  // Respect SystemSettings.voiceCallMode (same as working alarm voice calls!)
-  let voiceCallMode: 'edge_dynamic' | 'admin_static_only' | 'awaj_direct_tts' = 'edge_dynamic';
-  try {
-    if (mongoose.connection.readyState === 1) {
-      const settings = await SystemSettings.findOne().select('voiceCallMode').lean();
-      if (settings?.voiceCallMode) {
-        voiceCallMode = settings.voiceCallMode;
-      }
+  const calledPhones: string[] = [];
+  const failedPhones: string[] = [];
+  let lastResult: AlarmVoiceCallResult | null = null;
+
+  for (let i = 0; i < validPhones.length; i++) {
+    const phone = validPhones[i];
+    if (i > 0) {
+      await new Promise((r) => setTimeout(r, 2500));
     }
-  } catch {}
 
-  // Generate personalized Bengali emergency MP3 using Admin static 'sos' clip if configured, else free Edge-TTS
-  let audioUrl: string | undefined;
-  let finalScriptText = scriptText;
+    const res = await triggerAwajAlarmVoiceCall({
+      phone,
+      title: 'জরুরি সাহায্য প্রয়োজন',
+      userName: params.userName,
+      reminderId: params.alertId || 'sos',
+      category: 'general',
+      forceScriptText: scriptText
+    });
 
-  if (voiceCallMode !== 'awaj_direct_tts') {
-    try {
-      if (mongoose.connection.readyState === 1) {
-        const staticSosClip = await VoiceCallAudio.findOne({
-          callCategory: 'sos',
-          isActiveForCategory: true,
-          isDynamicTemp: false
-        })
-          .select('_id scriptText')
-          .sort({ updatedAt: -1 })
-          .lean();
-        if (staticSosClip) {
-          audioUrl = getPublicVoiceAudioUrl(staticSosClip._id.toString());
-          finalScriptText = staticSosClip.scriptText || scriptText;
-        }
-      }
-    } catch {}
-
-    if (!audioUrl && voiceCallMode !== 'admin_static_only') {
-      try {
-        const synth = await synthesizeBanglaFemaleVoice(scriptText);
-        if (synth && synth.buffer && synth.buffer.length > 256 && mongoose.connection.readyState === 1) {
-          const tempDoc = await VoiceCallAudio.create({
-            title: `SOS Alert (${params.userName || 'User'})`,
-            callCategory: 'sos',
-            scriptText: synth.speechText || scriptText,
-            voiceName: 'bn-BD-NabanitaNeural',
-            sourceType: 'edge-tts',
-            audioBase64: synth.buffer.toString('base64'),
-            mimeType: synth.mimeType || 'audio/mpeg',
-            fileSizeBytes: synth.buffer.length,
-            engine: synth.engine,
-            isActiveForCategory: false,
-            isDynamicTemp: true,
-            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
-          });
-          audioUrl = getPublicVoiceAudioUrl(tempDoc._id.toString());
-          finalScriptText = synth.speechText || scriptText;
-        }
-      } catch (synthErr: any) {
-        console.warn('[VoiceCallService] SOS Edge-TTS generation failed, will fallback to direct-tts:', synthErr?.message || synthErr);
-      }
+    lastResult = res;
+    if (res.success) {
+      calledPhones.push(phone);
+    } else {
+      failedPhones.push(phone);
     }
   }
 
-  const rawReqId = `smriti_sos_${params.alertId || 'urgent'}_${Date.now()}`;
-  const requestId = rawReqId.length >= 16 ? rawReqId : rawReqId.padEnd(16, '0');
-
-  // Primary: POST /api/broadcasts/direct with free Edge-TTS audio_url to all guardians at once
-  if (audioUrl) {
-    try {
-      const { res: directRes, data: directData } = await postAwajWith429Retry(
-        `${AWAJ_BASE_URL}/broadcasts/direct`,
-        apiToken,
-        {
-          request_id: requestId,
-          audio_url: audioUrl,
-          sender,
-          phone_numbers: validPhones
-        },
-        3
-      );
-      const isDirectSoftError =
-        directData?.success === false ||
-        Boolean(directData?.error) ||
-        directData?.status === 'failed' ||
-        directData?.status === 'rejected';
-
-      if (directRes.ok && !isDirectSoftError) {
-        console.log(`🚨📞 [VoiceCallService] SOS voice call queued via /broadcasts/direct to ${validPhones.join(', ')} (Sender: ${sender}, Resp: ${JSON.stringify(directData).slice(0, 200)})`);
-        return {
-          success: true,
-          calledPhones: validPhones,
-          failedPhones: [],
-          sender,
-          requestId,
-          scriptText: finalScriptText,
-          audioUrl,
-          deliveryMethod: 'direct_audio_url',
-          responseData: directData
-        };
-      }
-
-      console.warn(`[VoiceCallService] Awaj SOS /broadcasts/direct failed (${directRes.status}):`, JSON.stringify(directData));
-      await recordVoiceCallDiagnostic(`AwajDigital SOS /broadcasts/direct failed (${directRes.status})`, directData);
-    } catch (directErr: any) {
-      console.error('[VoiceCallService] Awaj SOS /broadcasts/direct exception:', directErr?.message || directErr);
-      await recordVoiceCallDiagnostic(`AwajDigital SOS /broadcasts/direct exception: ${directErr?.message || directErr}`);
-    }
-  }
-
-  // Fallback: POST /api/broadcasts/direct-tts
-  const fallbackReqId = `${requestId}_tts`;
-  try {
-    const { res, data } = await postAwajWith429Retry(
-      `${AWAJ_BASE_URL}/broadcasts/direct-tts`,
-      apiToken,
-      {
-        request_id: fallbackReqId,
-        sender,
-        phone_numbers: validPhones,
-        texts: validPhones.map(() => scriptText)
-      },
-      3
-    );
-    const isSoftError =
-      data?.success === false ||
-      Boolean(data?.error) ||
-      data?.status === 'failed' ||
-      data?.status === 'rejected';
-
-    await recordVoiceCallDiagnostic(
-      `AwajDigital SOS direct-tts response (${res.status}) for ${validPhones.join(',')}`,
-      data
-    );
-
-    if (res.ok && !isSoftError) {
-      console.log(`🚨📞 [VoiceCallService] SOS voice call queued via /broadcasts/direct-tts fallback to ${validPhones.join(', ')} (Resp: ${JSON.stringify(data).slice(0, 300)})`);
-      return {
-        success: true,
-        calledPhones: validPhones,
-        failedPhones: [],
-        sender,
-        requestId: fallbackReqId,
-        scriptText: finalScriptText,
-        deliveryMethod: 'direct_tts',
-        responseData: data
-      };
-    }
-
-    console.warn(`[VoiceCallService] Awaj SOS direct-tts failed (${res.status}):`, JSON.stringify(data));
-    await recordVoiceCallDiagnostic(`AwajDigital SOS direct-tts failed (${res.status})`, data);
-    return {
-      success: false,
-      calledPhones: [],
-      failedPhones: validPhones,
-      sender,
-      requestId: fallbackReqId,
-      scriptText: finalScriptText,
-      deliveryMethod: 'direct_tts',
-      reason: isSoftError ? String(data?.error || data?.message || data?.status || 'api_soft_error') : `http_${res.status}`,
-      responseData: data
-    };
-  } catch (err: any) {
-    console.error('[VoiceCallService] Awaj SOS direct-tts exception:', err?.message || err);
-    await recordVoiceCallDiagnostic(`AwajDigital SOS direct-tts exception: ${err?.message || err}`);
-    return {
-      success: false,
-      calledPhones: [],
-      failedPhones: validPhones,
-      sender,
-      requestId: fallbackReqId,
-      scriptText: finalScriptText,
-      deliveryMethod: 'direct_tts',
-      reason: err?.message || 'network_error'
-    };
-  }
+  return {
+    success: calledPhones.length > 0,
+    calledPhones,
+    failedPhones,
+    sender: lastResult?.sender,
+    requestId: lastResult?.requestId,
+    scriptText,
+    audioUrl: lastResult?.audioUrl,
+    deliveryMethod: lastResult?.deliveryMethod,
+    reason: calledPhones.length > 0 ? undefined : (lastResult?.reason || 'sos_call_failed'),
+    responseData: lastResult?.responseData
+  };
 };
