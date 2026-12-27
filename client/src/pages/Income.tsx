@@ -403,21 +403,25 @@ export default function Income() {
 
           <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 flex flex-col justify-between">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-500">নিট ব্যালেন্স (মাস)</span>
+              <span className="text-[11px] font-bold text-slate-500">সর্বোচ্চ আয়ের খাত</span>
               <div className="w-7 h-7 rounded-full bg-purple-50 text-purple-600 flex items-center justify-center">
-                <Wallet className="w-3.5 h-3.5" />
+                <PieChart className="w-3.5 h-3.5" />
               </div>
             </div>
             <div className="mt-2">
               {(() => {
-                const net = summary?.netMonthBalance ?? 0;
+                const topCat = summary?.categoryBreakdown?.[0];
                 return (
-                  <h3 className={`text-xl md:text-2xl font-black font-mono tracking-tight ${net >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
-                    {net >= 0 ? '+' : '-'}৳{Math.round(Math.abs(net)).toLocaleString('en-IN')}
-                  </h3>
+                  <>
+                    <h3 className="text-lg md:text-xl font-bold text-slate-800 truncate">
+                      {topCat ? `${topCat.icon} ${topCat.nameBn}` : 'কোনো তথ্য নেই'}
+                    </h3>
+                    <p className="text-[10px] text-slate-400 font-medium mt-0.5 truncate">
+                      {topCat ? `মোট আয়ের ${topCat.percentage}% (+৳${Math.round(topCat.amount).toLocaleString('en-IN')})` : 'আয় যোগ করুন'}
+                    </p>
+                  </>
                 );
               })()}
-              <p className="text-[10px] text-slate-400 font-medium mt-0.5">আয় − খরচ (চলতি মাস)</p>
             </div>
           </div>
         </div>
