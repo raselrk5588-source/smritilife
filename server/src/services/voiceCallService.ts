@@ -279,7 +279,7 @@ const resolveFreeCallAudio = async (params: AlarmVoiceCallParams): Promise<{
     // default edge_dynamic
   }
 
-  if (voiceCallMode === 'awaj_direct_tts') {
+  if (voiceCallMode === 'awaj_direct_tts' || Date.now() <= directAudioUnsupportedUntil) {
     return { scriptText: fallbackScript, mode: 'awaj_direct_tts' };
   }
 
@@ -561,17 +561,8 @@ export const buildSosVoiceScript = (params: {
   locationHint?: string;
   note?: string;
 }): string => {
-  // Keep ONLY pure Bengali script characters so AwajDigital's Bengali TTS worker never drops mixed-script text
-  const bengaliOnlyName = (params.userName || '')
-    .replace(/[^\u0980-\u09FF\s]/g, ' ')
-    .replace(/ঁ/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 24);
-
-  const cleanName = bengaliOnlyName.length >= 2 ? bengaliOnlyName : 'আপনার প্রিয়জন';
-
-  return `আসসালামু আলাইকুম। স্মৃতি লাইফ থেকে আপনার জরুরি রিমাইন্ডার কল। ${cleanName} বিপদে আছেন এবং আপনার জরুরি সাহায্য প্রয়োজন। অনুগ্রহ করে এখনই যোগাযোগ করুন। ধন্যবাদ।`;
+  // Keep strictly concise (<125 chars) and pure Bengali matching the exact length & format of working alarm calls
+  return `আসসালামু আলাইকুম। স্মৃতি লাইফ থেকে জরুরি কল। আপনার পরিচিত একজন সাহায্য চেয়েছেন। হোয়াটসঅ্যাপ দেখুন এবং এখনই কল করুন। ধন্যবাদ।`;
 };
 
 /**
