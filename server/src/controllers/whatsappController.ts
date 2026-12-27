@@ -5860,11 +5860,13 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                     filterIcon
                   );
                 } else {
+                  const budget = await getUserBudgetStatus(user._id, rSummary.monthTotal);
                   reply = buildRangeExpenseQueryMessage(
                     rSummary.rangeExpenses,
                     rSummary.rangeTotal,
                     rSummary.monthTotal,
-                    rSummary.labelBn
+                    rSummary.labelBn,
+                    budget
                   );
                 }
 
@@ -5903,11 +5905,13 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                     filterIcon
                   );
                 } else {
+                  const budget = await getUserBudgetStatus(user._id, dSummary.monthTotal, targetDate);
                   reply = buildDailyExpenseQueryMessage(
                     dSummary.dateExpenses,
                     dSummary.dateTotal,
                     dSummary.monthTotal,
-                    dSummary.dateLabelBn
+                    dSummary.dateLabelBn,
+                    budget
                   );
                 }
 
@@ -6552,7 +6556,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               if (/(?:খরচ|khoroc|khoros|expense)/i.test(cleanTitle + ' ' + userMessage) && !/মনে|ডাক|তুলে|alarm|wake/i.test(userMessage)) {
                 console.log(`[SafetyGuard] Redirecting misclassified expense query away from create_reminder: "${userMessage}"`);
                 const summary = await getExpenseSummaryForDate(user._id, new Date(), 'আজকের');
-                const reply = buildDailyExpenseQueryMessage(summary.dateExpenses, summary.dateTotal, summary.monthTotal, 'আজকের');
+                const budget = await getUserBudgetStatus(user._id, summary.monthTotal);
+                const reply = buildDailyExpenseQueryMessage(summary.dateExpenses, summary.dateTotal, summary.monthTotal, 'আজকের', budget);
                 await sendMetaWhatsAppMessage(
                 fromNumber,
                 (isVoiceNote && voiceTranscribedText) ? `🎤 _"${voiceTranscribedText}"_\n\n${reply}` : reply
@@ -8125,11 +8130,13 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   fallbackExpense.rangeDays.endDate,
                   fallbackExpense.rangeDays.labelBn
                 );
+                const rBudget = await getUserBudgetStatus(user._id, rSummary.monthTotal);
                 expReply = buildRangeExpenseQueryMessage(
                   rSummary.rangeExpenses,
                   rSummary.rangeTotal,
                   rSummary.monthTotal,
-                  rSummary.labelBn
+                  rSummary.labelBn,
+                  rBudget
                 );
               } else {
                 const targetDate = fallbackExpense.targetDate || new Date();
@@ -8138,11 +8145,13 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   targetDate,
                   fallbackExpense.dateLabelBn || 'আজকের'
                 );
+                const dBudget = await getUserBudgetStatus(user._id, dSummary.monthTotal, targetDate);
                 expReply = buildDailyExpenseQueryMessage(
                   dSummary.dateExpenses,
                   dSummary.dateTotal,
                   dSummary.monthTotal,
-                  dSummary.dateLabelBn
+                  dSummary.dateLabelBn,
+                  dBudget
                 );
               }
               await sendMetaWhatsAppMessage(fromNumber, expReply);
@@ -8868,11 +8877,13 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   filterIcon
                 );
               } else {
+                const budget = await getUserBudgetStatus(user._id, dSummary.monthTotal, targetDate);
                 reply = buildDailyExpenseQueryMessage(
                   dSummary.dateExpenses,
                   dSummary.dateTotal,
                   dSummary.monthTotal,
-                  dSummary.dateLabelBn
+                  dSummary.dateLabelBn,
+                  budget
                 );
               }
               userExpenseContext.set(user._id.toString(), {

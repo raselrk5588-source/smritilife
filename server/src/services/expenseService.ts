@@ -1380,13 +1380,17 @@ export const buildDailyExpenseQueryMessage = (
   expenses: IExpense[],
   total: number,
   monthTotal: number,
-  dateLabelBn: string = 'আজকের'
+  dateLabelBn: string = 'আজকের',
+  budget?: ExpenseBudgetStatus | null
 ): string => {
   const label = dateLabelBn.includes('আজ') ? 'আজকের' : dateLabelBn;
+  const budgetBlock = formatBudgetAlertBlock(budget);
 
   if (expenses.length === 0) {
     return `📝 *${label} খরচের হিসাব খাতা*\n\n` +
-           `ওই তারিখে আপনার কোনো খরচ রেকর্ড করা ছিল না।\n\n` +
+           `ওই তারিখে আপনার কোনো খরচ রেকর্ড করা ছিল না।\n` +
+           `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}` +
+           `${budgetBlock}\n\n` +
            `💡 খরচ যোগ করতে লিখুন, যেমন: "${label.includes('গত') ? 'গতকাল' : 'আজ'} বাজার ৫০০ টাকা"`;
   }
 
@@ -1402,7 +1406,8 @@ export const buildDailyExpenseQueryMessage = (
          `${itemsList}\n\n` +
          `──────────────\n` +
          `💵 *ওই দিনের মোট:* ${formatTaka(total)} (${enToBnDigits(expenses.length)}টি এন্ট্রি)\n` +
-         `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}\n\n` +
+         `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}` +
+         `${budgetBlock}\n\n` +
          `🌐 বিস্তারিত খাতা: https://smritilife.com/app/expenses`;
 };
 
@@ -1451,11 +1456,16 @@ export const buildRangeExpenseQueryMessage = (
   expenses: IExpense[],
   total: number,
   monthTotal: number,
-  labelBn: string = 'গত কয়েক দিনের'
+  labelBn: string = 'গত কয়েক দিনের',
+  budget?: ExpenseBudgetStatus | null
 ): string => {
+  const budgetBlock = formatBudgetAlertBlock(budget);
+
   if (expenses.length === 0) {
     return `📝 *${labelBn} খরচের হিসাব খাতা*\n\n` +
-           `${labelBn} আপনার কোনো খরচ রেকর্ড করা নেই।\n\n` +
+           `${labelBn} আপনার কোনো খরচ রেকর্ড করা নেই।\n` +
+           `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}` +
+           `${budgetBlock}\n\n` +
            `💡 খরচ যোগ করতে লিখুন, যেমন: "আজ বাজার ৫০০ টাকা"`;
   }
 
@@ -1474,7 +1484,8 @@ export const buildRangeExpenseQueryMessage = (
          `${itemsList}\n\n` +
          `──────────────\n` +
          `💵 *${labelBn} মোট:* ${formatTaka(total)} (${enToBnDigits(expenses.length)}টি এন্ট্রি)\n` +
-         `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}\n\n` +
+         `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}` +
+         `${budgetBlock}\n\n` +
          `🌐 বিস্তারিত খাতা: https://smritilife.com/app/expenses`;
 };
 

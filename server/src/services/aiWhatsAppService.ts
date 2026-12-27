@@ -1254,8 +1254,10 @@ Possible actions:
    When the user asks to view, check, or summarize their expenses/spending.
    Examples in Bengali/Banglish/English:
    - "খরচে দেখাও এটা" / "আজ কত খরচ হলো" / "ajker khoroch" -> action: "expense_query", data: { "queryType": "daily" }
+   - "খরচের হিসাব দাও" / "khoros ar hisab ta daw" / "khoroch er hisab" (no specific day mentioned) -> action: "expense_query", data: { "queryType": "monthly" }
    - "এই মাসে শপিং খরচ কত" -> action: "expense_query", data: { "queryType": "monthly", "category": "shopping" }
    - "এই মাসের খরচ দেখাও" -> action: "expense_query", data: { "queryType": "monthly" }
+   CRITICAL: If the user asks generally for "expense report / খরচের হিসাব" WITHOUT mentioning "আজ/today/yesterday/গতকাল/specific date", ALWAYS use "queryType": "monthly".
    Fields in "data":
    - "queryType": "daily" | "monthly" | "range"
    - "category"?: "food" | "transport" | "health" | "bills" | "shopping" | "education" | "entertainment" | "other"
