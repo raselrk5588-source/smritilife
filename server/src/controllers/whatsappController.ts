@@ -3426,7 +3426,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
               const voiceCallLine = sosResult.callsPlacedCount > 0
                 ? `\n📞 *${sosResult.callsPlacedCount} জন জরুরি কন্টাক্টকে সরাসরি ভয়েস কলও পাঠানো হয়েছে!*`
                 : sosResult.contactsNotifiedCount > 0
-                  ? `\n⏳ *৫ মিনিটের মধ্যে কোনো সাড়া না এলে ওই নম্বরগুলোতে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল চলে যাবে।* 📞`
+                  ? `\n⏳ *২ মিনিটের মধ্যে কোনো সাড়া না এলে ওই নম্বরগুলোতে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল চলে যাবে।* 📞`
                   : '';
               await sendMetaWhatsAppMessage(
                 fromNumber,
@@ -9080,7 +9080,7 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                 const voiceCallLine = sosResult.callsPlacedCount > 0
                   ? `\n📞 *${sosResult.callsPlacedCount} জন জরুরি কন্টাক্টকে সরাসরি ভয়েস কলও পাঠানো হয়েছে!*`
                   : sosResult.contactsNotifiedCount > 0
-                    ? `\n⏳ *৫ মিনিটের মধ্যে কোনো সাড়া না এলে ওই নম্বরগুলোতে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল চলে যাবে।* 📞`
+                    ? `\n⏳ *২ মিনিটের মধ্যে কোনো সাড়া না এলে ওই নম্বরগুলোতে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল চলে যাবে।* 📞`
                     : '';
                 await sendMetaWhatsAppMessage(
                   fromNumber,

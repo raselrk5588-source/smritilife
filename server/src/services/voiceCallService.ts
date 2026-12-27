@@ -360,8 +360,13 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
       });
 
       const directData = (await directRes.json().catch(() => ({}))) as any;
+      const isDirectSoftError =
+        directData?.success === false ||
+        Boolean(directData?.error) ||
+        directData?.status === 'failed' ||
+        directData?.status === 'rejected';
 
-      if (directRes.ok) {
+      if (directRes.ok && !isDirectSoftError) {
         console.log(
           `📞 [VoiceCallService] Free-audio voice call queued via /broadcasts/direct (${resolvedAudio.mode}) to ${recipient} (Sender: ${sender}, Audio: ${resolvedAudio.audioUrl})`
         );
@@ -571,32 +576,64 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
     note: params.note
   });
 
-  // Generate personalized Bengali emergency MP3 using free Edge-TTS (or Admin static 'sos' clip if configured)
+  // Respect SystemSettings.voiceCallMode (same as working alarm voice calls!)
+  let voiceCallMode: 'edge_dynamic' | 'admin_static_only' | 'awaj_direct_tts' = 'edge_dynamic';
+  try {
+    if (mongoose.connection.readyState === 1) {
+      const settings = await SystemSettings.findOne().select('voiceCallMode').lean();
+      if (settings?.voiceCallMode) {
+        voiceCallMode = settings.voiceCallMode;
+      }
+    }
+  } catch {}
+
+  // Generate personalized Bengali emergency MP3 using Admin static 'sos' clip if configured, else free Edge-TTS
   let audioUrl: string | undefined;
   let finalScriptText = scriptText;
 
-  try {
-    const synth = await synthesizeBanglaFemaleVoice(scriptText);
-    if (synth && synth.buffer && synth.buffer.length > 256 && mongoose.connection.readyState === 1) {
-      const tempDoc = await VoiceCallAudio.create({
-        title: `SOS Alert (${params.userName || 'User'})`,
-        callCategory: 'sos',
-        scriptText: synth.speechText || scriptText,
-        voiceName: 'bn-BD-NabanitaNeural',
-        sourceType: 'edge-tts',
-        audioBase64: synth.buffer.toString('base64'),
-        mimeType: synth.mimeType || 'audio/mpeg',
-        fileSizeBytes: synth.buffer.length,
-        engine: synth.engine,
-        isActiveForCategory: false,
-        isDynamicTemp: true,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
-      });
-      audioUrl = getPublicVoiceAudioUrl(tempDoc._id.toString());
-      finalScriptText = synth.speechText || scriptText;
+  if (voiceCallMode !== 'awaj_direct_tts') {
+    try {
+      if (mongoose.connection.readyState === 1) {
+        const staticSosClip = await VoiceCallAudio.findOne({
+          callCategory: 'sos',
+          isActiveForCategory: true,
+          isDynamicTemp: false
+        })
+          .select('_id scriptText')
+          .sort({ updatedAt: -1 })
+          .lean();
+        if (staticSosClip) {
+          audioUrl = getPublicVoiceAudioUrl(staticSosClip._id.toString());
+          finalScriptText = staticSosClip.scriptText || scriptText;
+        }
+      }
+    } catch {}
+
+    if (!audioUrl && voiceCallMode !== 'admin_static_only') {
+      try {
+        const synth = await synthesizeBanglaFemaleVoice(scriptText);
+        if (synth && synth.buffer && synth.buffer.length > 256 && mongoose.connection.readyState === 1) {
+          const tempDoc = await VoiceCallAudio.create({
+            title: `SOS Alert (${params.userName || 'User'})`,
+            callCategory: 'sos',
+            scriptText: synth.speechText || scriptText,
+            voiceName: 'bn-BD-NabanitaNeural',
+            sourceType: 'edge-tts',
+            audioBase64: synth.buffer.toString('base64'),
+            mimeType: synth.mimeType || 'audio/mpeg',
+            fileSizeBytes: synth.buffer.length,
+            engine: synth.engine,
+            isActiveForCategory: false,
+            isDynamicTemp: true,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+          });
+          audioUrl = getPublicVoiceAudioUrl(tempDoc._id.toString());
+          finalScriptText = synth.speechText || scriptText;
+        }
+      } catch (synthErr: any) {
+        console.warn('[VoiceCallService] SOS Edge-TTS generation failed, will fallback to direct-tts:', synthErr?.message || synthErr);
+      }
     }
-  } catch (synthErr: any) {
-    console.warn('[VoiceCallService] SOS Edge-TTS generation failed, will fallback to direct-tts:', synthErr?.message || synthErr);
   }
 
   const rawReqId = `smriti_sos_${params.alertId || 'urgent'}_${Date.now()}`;
@@ -622,8 +659,14 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
       });
 
       const directData = (await directRes.json().catch(() => ({}))) as any;
-      if (directRes.ok) {
-        console.log(`🚨📞 [VoiceCallService] SOS voice call queued via /broadcasts/direct to ${validPhones.join(', ')} (Sender: ${sender})`);
+      const isDirectSoftError =
+        directData?.success === false ||
+        Boolean(directData?.error) ||
+        directData?.status === 'failed' ||
+        directData?.status === 'rejected';
+
+      if (directRes.ok && !isDirectSoftError) {
+        console.log(`🚨📞 [VoiceCallService] SOS voice call queued via /broadcasts/direct to ${validPhones.join(', ')} (Sender: ${sender}, Resp: ${JSON.stringify(directData).slice(0, 200)})`);
         return {
           success: true,
           calledPhones: validPhones,
@@ -632,7 +675,8 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
           requestId,
           scriptText: finalScriptText,
           audioUrl,
-          deliveryMethod: 'direct_audio_url'
+          deliveryMethod: 'direct_audio_url',
+          responseData: directData
         };
       }
 

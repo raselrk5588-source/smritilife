@@ -22,7 +22,7 @@ interface PendingSosContactCall {
 // Keyed by normalized 11-digit BD mobile (e.g. "01711000000")
 const pendingSosCalls = new Map<string, PendingSosContactCall>();
 
-const SOS_CALL_DELAY_SECONDS = Math.max(15, Number(process.env.SOS_CALL_DELAY_SECONDS || 300));
+const SOS_CALL_DELAY_SECONDS = Math.max(15, Number(process.env.SOS_CALL_DELAY_SECONDS || 120));
 
 /**
  * Called whenever ANY incoming WhatsApp message/button arrives from a phone number.
@@ -103,6 +103,7 @@ const dispatchSinglePendingSosCall = async (entry: {
   contactPhone: string;
   userName: string;
   userPhone: string;
+  senderWhatsApp?: string;
   locationHint?: string;
   note?: string;
 }): Promise<void> => {
@@ -149,7 +150,9 @@ const dispatchSinglePendingSosCall = async (entry: {
       note: entry.note
     });
 
-    const wasCalled = (callResult.calledPhones || []).includes(entry.contactPhone);
+    const normalizedCalled = (callResult.calledPhones || []).map((p) => normalizeMobile(p));
+    const wasCalled = callResult.success && (normalizedCalled.includes(key) || (callResult.calledPhones || []).includes(entry.contactPhone));
+
     await SosAlert.updateOne(
       { _id: entry.alertId, 'emergencyContactsNotified.phone': entry.contactPhone },
       {
@@ -159,6 +162,26 @@ const dispatchSinglePendingSosCall = async (entry: {
         }
       }
     ).catch(() => {});
+
+    if (wasCalled) {
+      console.log(`✅ [SOS-Escalation] Awaj SOS voice call placed to ${entry.contactName} (${key}) via ${callResult.deliveryMethod}`);
+      let senderWhatsApp = entry.senderWhatsApp;
+      if (!senderWhatsApp && claimed.userId) {
+        const senderUser = await User.findById(claimed.userId).select('whatsapp mobile').lean().catch(() => null);
+        senderWhatsApp = (senderUser as any)?.whatsapp || (senderUser as any)?.mobile || entry.userPhone;
+      }
+      if (senderWhatsApp && normalizeMobile(senderWhatsApp) !== key) {
+        const minsLabel = SOS_CALL_DELAY_SECONDS >= 60
+          ? `${Math.round(SOS_CALL_DELAY_SECONDS / 60)} মিনিটের`
+          : `${SOS_CALL_DELAY_SECONDS} সেকেন্ডের`;
+        sendMetaWhatsAppMessage(
+          senderWhatsApp,
+          `📞 *SOS কল আপডেট:* ${minsLabel} মধ্যে কোনো সাড়া না পাওয়ায় আপনার জরুরি কন্টাক্ট *${entry.contactName}* (${entry.contactPhone})-এর ফোনে স্বয়ংক্রিয়ভাবে জরুরি ভয়েস কল পাঠানো হয়েছে!`
+        ).catch(() => {});
+      }
+    } else {
+      console.error(`❌ [SOS-Escalation] Awaj SOS voice call FAILED for ${entry.contactName} (${key}): ${callResult.reason}`);
+    }
   } catch (err: any) {
     console.error(`[SOS-Escalation] Delayed Awaj call error for ${key}:`, err?.message || err);
     await SosAlert.updateOne(
