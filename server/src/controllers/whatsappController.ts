@@ -5780,8 +5780,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             }
           }
 
-          // 2.9A-Income: Deterministic Income Logging & Query (Daily / Weekly / Monthly)
-          const parsedIncome = parseIncomeInput(cleanText);
+          // 2.9A-Income: Deterministic Income Fallback (only if Gemini router is unavailable)
+          const parsedIncome = geminiRoute === null ? parseIncomeInput(cleanText) : null;
           if (parsedIncome) {
             if (parsedIncome.isQuery) {
               const now = new Date();
@@ -5846,8 +5846,8 @@ export const receiveWebhook = async (req: Request, res: Response) => {
             }
           }
 
-          // 2.9B: Standard Expense Query & Logging
-          const parsedExpense = parseExpenseInput(cleanText);
+          // 2.9B: Standard Expense Fallback (only if Gemini router is unavailable; Gemini reads all normal income/expense/sales directly)
+          const parsedExpense = geminiRoute === null ? parseExpenseInput(cleanText) : null;
           if (parsedExpense) {
             userReminderListContext.delete(user._id.toString());
             await Note.deleteMany({ userId: user._id, title: /(?:খরচ|khoroc|khoros|expense|cost)/i }).catch(() => {});
