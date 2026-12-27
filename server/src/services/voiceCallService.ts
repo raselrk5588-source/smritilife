@@ -561,16 +561,16 @@ export const buildSosVoiceScript = (params: {
   locationHint?: string;
   note?: string;
 }): string => {
-  const sanitize = (s: string) =>
-    formatTextForBanglaSpeech(s || '')
-      .replace(/[!@#$%^&*()_+={}\[\]|\\:;"'<>?/ঁ]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+  // Keep ONLY pure Bengali script characters so AwajDigital's Bengali TTS worker never drops mixed-script text
+  const bengaliOnlyName = (params.userName || '')
+    .replace(/[^\u0980-\u09FF\s]/g, ' ')
+    .replace(/ঁ/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 24);
 
-  const rawCleanName = sanitize(params.userName || '').slice(0, 24);
-  const cleanName = rawCleanName || 'আপনার প্রিয়জন';
+  const cleanName = bengaliOnlyName.length >= 2 ? bengaliOnlyName : 'আপনার প্রিয়জন';
 
-  // Exact same concise, pure-Bangla, punctuation-safe pattern as working alarm calls
   return `আসসালামু আলাইকুম। স্মৃতি লাইফ থেকে আপনার জরুরি রিমাইন্ডার কল। ${cleanName} বিপদে আছেন এবং আপনার জরুরি সাহায্য প্রয়োজন। অনুগ্রহ করে এখনই যোগাযোগ করুন। ধন্যবাদ।`;
 };
 
