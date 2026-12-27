@@ -1037,6 +1037,21 @@ export const filterExpensesByKeyword = (
 /**
  * Natural Language Expense Parser for WhatsApp (Zero AI Cost)
  */
+/**
+ * Shared guard detecting income/sales/earnings messages so parseExpenseInput never hijacks them
+ * and parseIncomeInput routes them cleanly.
+ */
+export const isIncomeLikeText = (clean: string): boolean => {
+  if (!clean) return false;
+  const isPayingOutSalary = /(?:বেতন\s*(?:দিলাম|দিয়েছি|দিয়েছে|দিতে|খরচ)|কর্মচারী\w*\s*বেতন|salary\s*(?:dilam|diyechi|paid|dewa))/i.test(clean);
+  if (isPayingOutSalary) return false;
+
+  const isBuyingOrDiscountSale = /(?:কিনলাম|কিনেছি|কেনাকাটা|শপিং|shopping|discount|offer|ডিসকাউন্ট|ছাড়ে|সেল\s*থেকে\s*কিন)/i.test(clean);
+  if (isBuyingOrDiscountSale) return false;
+
+  return /(?:আয়\b|আয়\b|আয়ের|আয়ের|ইনকাম|বেতন|স্যালারি|বোনাস|ফ্রিল্যান্স|সালামি|বিক্রি|বিক্রয়|বিক্রয়|বেচা|বেচলাম|কমিশন|টিউশনি|ভাড়া\s*পেলাম|ভাড়া\s*পেলাম|পেলাম|পাইছি|পেয়েছি|\b(?:income|incomes|incom|earning|earnings|earned|salary|salaries|freelance|freelancing|bonus|salami|revenue|sale|sales|sold|sell|commission|tuition|received)\b)/i.test(clean);
+};
+
 export const parseExpenseInput = (text: string, referenceDate: Date = new Date()): ParsedExpense | null => {
   if (!text) return null;
   const clean = text.trim();
@@ -1053,12 +1068,8 @@ export const parseExpenseInput = (text: string, referenceDate: Date = new Date()
     return null;
   }
 
-  // Exclude income / earning operations so they never get logged as expenses
-  const isPayingOutSalary = /(?:বেতন\s*(?:দিলাম|দিয়েছি|দিয়েছে|দিতে|খরচ)|কর্মচারী\w*\s*বেতন|salary\s*(?:dilam|diyechi|paid|dewa))/i.test(clean);
-  const isIncomeRelated =
-    !isPayingOutSalary &&
-    /(?:আয়\b|আয়\b|আয়ের|আয়ের|ইনকাম|বেতন|স্যালারি|বোনাস|ফ্রিল্যান্স|সালামি|ভাড়া\s*পেলাম|ভাড়া\s*পেলাম|\b(?:income|incomes|incom|earning|earnings|salary|salaries|freelance|freelancing|bonus|salami|revenue)\b)/i.test(clean);
-  if (isIncomeRelated) {
+  // Exclude income / sales / earning operations so they never get logged as expenses
+  if (isIncomeLikeText(clean)) {
     return null;
   }
 
@@ -1634,11 +1645,7 @@ export const parseIncomeInput = (text: string, referenceDate: Date = new Date())
   if (!text) return null;
   const clean = text.trim();
 
-  const isPayingOutSalary = /(?:বেতন\s*(?:দিলাম|দিয়েছি|দিয়েছে|দিতে|খরচ)|কর্মচারী\w*\s*বেতন|salary\s*(?:dilam|diyechi|paid|dewa))/i.test(clean);
-  if (isPayingOutSalary) return null;
-
-  const hasIncomeKeyword = /(?:আয়\b|আয়\b|আয়ের|আয়ের|ইনকাম|বেতন|স্যালারি|বোনাস|ফ্রিল্যান্স|সালামি|ভাড়া\s*পেলাম|ভাড়া\s*পেলাম|\b(?:income|incomes|incom|earning|earnings|salary|salaries|freelance|freelancing|bonus|salami|revenue)\b)/i.test(clean);
-  if (!hasIncomeKeyword) return null;
+  if (!isIncomeLikeText(clean)) return null;
 
   const dateInfo = parseExpenseDate(clean, referenceDate);
   const textWithoutDate = (dateInfo?.cleanedText !== undefined ? dateInfo.cleanedText : clean).trim();
