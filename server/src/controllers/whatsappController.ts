@@ -45,7 +45,16 @@ import { getRamadanTimes, matchDistrict, RAMADAN_DUAS, formatBanglaTime, BD_DIST
 import {
   parseExpenseInput,
   recordExpense,
+  recordIncome,
   getExpenseSummary,
+  getIncomeSummaryForDate,
+  getIncomeSummaryForRange,
+  getIncomeSummaryForMonth,
+  getIncomeCategoryById,
+  buildIncomeLoggedMessage,
+  buildDailyIncomeQueryMessage,
+  buildRangeIncomeQueryMessage,
+  buildMonthlyIncomeQueryMessage,
   getUserBudgetStatus,
   computeExpenseBudgetStatus,
   formatBudgetAlertBlock,
@@ -8967,6 +8976,84 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   : '') +
                 `\n🌐 বিস্তারিত হিসাব: https://smritilife.com/app/expenses`
               );
+            }
+            break;
+          }
+
+          case 'log_income': {
+            const rawAmount = Number(aiResponse.data?.amount);
+            const rawTitle = String(aiResponse.data?.title || '').trim();
+            const categoryId = aiResponse.data?.category ? String(aiResponse.data.category) : undefined;
+            const paymentMethod = String(aiResponse.data?.paymentMethod || 'cash');
+            const rawDateStr = String(aiResponse.data?.date || '').trim();
+            const incDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDateStr)
+              ? new Date(`${rawDateStr}T12:00:00.000+06:00`)
+              : new Date();
+            const todayDhakaStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+            const dateLabelBn = /^\d{4}-\d{2}-\d{2}$/.test(rawDateStr) && rawDateStr !== todayDhakaStr
+              ? incDate.toLocaleDateString('bn-BD', { day: 'numeric', month: 'short', timeZone: 'Asia/Dhaka' })
+              : 'আজকের';
+
+            if (rawTitle && !isNaN(rawAmount) && rawAmount > 0) {
+              const saved = await recordIncome(user._id, rawTitle, rawAmount, paymentMethod, incDate, undefined, categoryId);
+              const iSummary = await getIncomeSummaryForDate(user._id, incDate, dateLabelBn);
+              const cat = getIncomeCategoryById(saved.category, saved.title);
+              const reply = buildIncomeLoggedMessage(
+                saved.title,
+                saved.amount,
+                cat,
+                iSummary.dateTotal,
+                iSummary.monthTotal,
+                iSummary.dateLabelBn
+              );
+              await sendMetaWhatsAppMessage(fromNumber, reply);
+            } else {
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                aiResponse.replyText || 'আয়ের বিবরণ ও টাকার পরিমাণ সঠিকভাবে বুঝতে পারিনি। যেমন: "বেতন পেলাম ৩০ হাজার টাকা"'
+              );
+            }
+            break;
+          }
+
+          case 'income_query': {
+            const queryType = String(aiResponse.data?.queryType || 'monthly').toLowerCase();
+            const now = new Date();
+            const nowDhaka = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+            const [year, month, day] = nowDhaka.split('-').map(Number);
+
+            if (queryType === 'daily') {
+              const iSummary = await getIncomeSummaryForDate(user._id, now, 'আজকের');
+              const reply = buildDailyIncomeQueryMessage(
+                iSummary.dateIncomes,
+                iSummary.dateTotal,
+                iSummary.monthTotal,
+                iSummary.dateLabelBn
+              );
+              await sendMetaWhatsAppMessage(fromNumber, reply);
+            } else if (queryType === 'weekly') {
+              const weekStartDate = new Date(Date.UTC(year, month - 1, day - 6));
+              const startDate = new Date(`${weekStartDate.toISOString().slice(0, 10)}T00:00:00.000+06:00`);
+              const endDate = new Date(`${nowDhaka}T23:59:59.999+06:00`);
+              const iSummary = await getIncomeSummaryForRange(user._id, startDate, endDate, 'এই সপ্তাহের (৭ দিন)');
+              const reply = buildRangeIncomeQueryMessage(
+                iSummary.rangeIncomes,
+                iSummary.rangeTotal,
+                iSummary.monthTotal,
+                iSummary.labelBn
+              );
+              await sendMetaWhatsAppMessage(fromNumber, reply);
+            } else {
+              const iSummary = await getIncomeSummaryForMonth(user._id, year, month, 'এই মাসের');
+              const reply = buildMonthlyIncomeQueryMessage(
+                iSummary.monthTotal,
+                iSummary.monthCount,
+                iSummary.monthExpenseTotal,
+                iSummary.categoryBreakdown,
+                iSummary.monthLabelBn,
+                iSummary.monthIncomes
+              );
+              await sendMetaWhatsAppMessage(fromNumber, reply);
             }
             break;
           }

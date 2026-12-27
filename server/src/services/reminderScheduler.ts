@@ -14,6 +14,8 @@ import { computePregnancyStats } from './pregnancyService';
 import { enToBnDigits } from './expenseService';
 import { triggerAwajAlarmVoiceCall } from './voiceCallService';
 import { processDuePendingSosCalls } from './sosService';
+import Debt from '../models/Debt';
+import { sendDebtPaymentReminder } from './debtService';
 
 export interface ActiveAlarmRinger {
   reminderId: string;
@@ -1183,12 +1185,70 @@ export const startReminderScheduler = () => {
     }
   };
 
+  // Automated polite WhatsApp assistant reminders for receivable debts (পাওনা) on their due date
+  // Sends only during polite daytime hours in Dhaka (10:00 AM - 8:00 PM) and once per due date
+  const checkAndSendDebtDueReminders = async () => {
+    try {
+      const now = new Date();
+      const dhakaDateStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+      const dhakaHour = parseInt(
+        new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Dhaka', hour: '2-digit', hour12: false }).format(now),
+        10
+      );
+
+      if (dhakaHour < 10 || dhakaHour >= 20) {
+        return;
+      }
+
+      const startOfDay = new Date(`${dhakaDateStr}T00:00:00.000+06:00`);
+      const endOfDay = new Date(`${dhakaDateStr}T23:59:59.999+06:00`);
+
+      const dueDebts = await Debt.find({
+        type: 'lent',
+        status: { $in: ['pending', 'partial'] },
+        autoReminderEnabled: { $ne: false },
+        personPhone: { $exists: true, $nin: ['', null] },
+        dueDate: { $gte: startOfDay, $lte: endOfDay },
+        reminderSentDate: { $ne: dhakaDateStr }
+      }).limit(25);
+
+      for (const candidate of dueDebts) {
+        const remaining = (candidate.amount || 0) - (candidate.paidAmount || 0);
+        if (remaining <= 0) continue;
+
+        // Atomic claim to prevent duplicate WhatsApp reminders across ticks/restarts
+        const claimed = await Debt.findOneAndUpdate(
+          {
+            _id: candidate._id,
+            status: { $in: ['pending', 'partial'] },
+            reminderSentDate: { $ne: dhakaDateStr }
+          },
+          { $set: { reminderSentDate: dhakaDateStr } },
+          { new: true }
+        );
+        if (!claimed) continue;
+
+        const result = await sendDebtPaymentReminder(claimed, { isAuto: true });
+        if (result.success) {
+          console.log(`💰📩 [DebtReminderScheduler] Sent polite due-date reminder to ${claimed.personName} (${result.sentTo}) for debt ${claimed._id}`);
+        } else {
+          // Roll back claim so the next tick can retry if transient failure
+          await Debt.updateOne({ _id: claimed._id, reminderSentDate: dhakaDateStr }, { $unset: { reminderSentDate: 1 } }).catch(() => {});
+          console.warn(`[DebtReminderScheduler] Failed for debt ${claimed._id}: ${result.reason}`);
+        }
+      }
+    } catch (err) {
+      console.error('[DebtReminderScheduler] Error checking due debt reminders:', err);
+    }
+  };
+
   // Run on startup
   setTimeout(checkAndDispatchReminders, 2000);
   setTimeout(checkAndSendNightlyFollowUp, 10000);
   setTimeout(checkAndDispatchRamadanAlerts, 3000);
   setTimeout(checkAndDispatchPregnancyAlerts, 15000);
   setTimeout(checkAndSendSpecialDatePreReminders, 12000);
+  setTimeout(checkAndSendDebtDueReminders, 20000);
 
   // Clock-aligned dispatcher: Synchronized strictly to clock boundaries (:00.000, :15.000, :30.000, :45.000)
   // Guarantees that at the exact minute turnover (e.g. 12:00:00), reminders fire immediately with zero second delay!
@@ -1212,6 +1272,8 @@ export const startReminderScheduler = () => {
   setInterval(checkAndDispatchPregnancyAlerts, 15 * 60 * 1000);
   // Check 1-day-before birthday/anniversary reminders every 15 minutes
   setInterval(checkAndSendSpecialDatePreReminders, 15 * 60 * 1000);
+  // Check due-date receivable debt reminders every 15 minutes
+  setInterval(checkAndSendDebtDueReminders, 15 * 60 * 1000);
   // Check active alarm ringers every 5 seconds (for rapid 15s rings)
   setInterval(checkAndFireAlarmRingers, 5000);
 };

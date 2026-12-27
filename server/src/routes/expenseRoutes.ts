@@ -3,10 +3,16 @@ import Expense from '../models/Expense';
 import User from '../models/User';
 import {
   recordExpense,
+  recordIncome,
   getExpenseSummary,
+  getIncomeSummary,
   getUserBudgetStatus,
   detectExpenseCategory,
-  getExpenseCategoryById
+  getExpenseCategoryById,
+  detectIncomeCategory,
+  getIncomeCategoryById,
+  EXPENSE_ONLY_FILTER,
+  INCOME_ONLY_FILTER
 } from '../services/expenseService';
 
 const router = express.Router();
@@ -15,9 +21,14 @@ const router = express.Router();
 router.get('/', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id || (req as any).user?._id;
-    const { category, month, year, limit = 500, page = 1 } = req.query;
+    const { category, month, year, entryType, limit = 500, page = 1 } = req.query;
 
     const query: any = { userId };
+    if (entryType === 'income') {
+      Object.assign(query, INCOME_ONLY_FILTER);
+    } else if (entryType === 'expense') {
+      Object.assign(query, EXPENSE_ONLY_FILTER);
+    }
     if (category && category !== 'all') {
       query.category = category;
     }
@@ -108,26 +119,59 @@ router.put('/budget', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/expenses - Create new expense manually
+// GET /api/expenses/income/summary - Daily, Weekly & Monthly Income Summary
+router.get('/income/summary', async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id;
+    const income = await getIncomeSummary(userId);
+    res.json({ success: true, income });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/expenses - Create new expense or income manually
 router.post('/', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id || (req as any).user?._id;
-    const { title, amount, category, paymentMethod, date, notes } = req.body;
+    const { title, amount, category, paymentMethod, date, notes, entryType } = req.body;
 
     if (!title || !amount) {
       return res.status(400).json({ success: false, message: 'Title and amount are required' });
+    }
+
+    const numAmount = parseFloat(amount);
+    if (isNaN(numAmount) || numAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid positive amount is required' });
+    }
+
+    const parsedDate = date ? new Date(date) : new Date();
+    const isIncome = entryType === 'income';
+
+    if (isIncome) {
+      const expense = await recordIncome(
+        userId,
+        String(title).trim(),
+        numAmount,
+        paymentMethod || 'cash',
+        parsedDate,
+        notes,
+        category
+      );
+      return res.status(201).json({ success: true, expense });
     }
 
     const cat = category ? getExpenseCategoryById(category, title) : detectExpenseCategory(title);
 
     const expense = await Expense.create({
       userId,
+      entryType: 'expense',
       title,
-      amount: parseFloat(amount),
+      amount: numAmount,
       category: cat.id,
       categoryBn: cat.nameBn,
       paymentMethod: paymentMethod || 'cash',
-      date: date ? new Date(date) : new Date(),
+      date: parsedDate,
       notes
     });
 
@@ -137,13 +181,25 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
-// PUT /api/expenses/:id - Update an expense
+// PUT /api/expenses/:id - Update an expense or income entry
 router.put('/:id', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id || (req as any).user?._id;
-    const { title, amount, category, paymentMethod, date, notes } = req.body;
+    const { title, amount, category, paymentMethod, date, notes, entryType } = req.body;
 
-    const updateData: any = {};
+    const existing = await Expense.findOne({ _id: req.params.id, userId }).select('entryType title').lean();
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Entry not found' });
+    }
+
+    const resolvedType: 'expense' | 'income' =
+      entryType === 'income' || entryType === 'expense'
+        ? entryType
+        : existing.entryType === 'income'
+          ? 'income'
+          : 'expense';
+
+    const updateData: any = { entryType: resolvedType };
     if (title !== undefined) {
       const trimmedTitle = String(title).trim();
       if (!trimmedTitle) {
@@ -159,7 +215,10 @@ router.put('/:id', async (req: Request, res: Response) => {
       updateData.amount = parsedAmount;
     }
     if (category !== undefined) {
-      const resolvedCat = getExpenseCategoryById(category, typeof title === 'string' ? title : '');
+      const fallbackText = typeof title === 'string' ? title : existing.title || '';
+      const resolvedCat = resolvedType === 'income'
+        ? getIncomeCategoryById(category, fallbackText)
+        : getExpenseCategoryById(category, fallbackText);
       updateData.category = resolvedCat.id;
       updateData.categoryBn = resolvedCat.nameBn;
     }

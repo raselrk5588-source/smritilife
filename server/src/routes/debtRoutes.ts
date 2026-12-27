@@ -3,6 +3,7 @@ import Debt from '../models/Debt';
 import {
   recordDebt,
   recordDebtPayment,
+  sendDebtPaymentReminder,
   getDebtSummary,
   getPersonDebtSummary,
   cleanPersonName
@@ -87,7 +88,7 @@ router.get('/person/:name', async (req: Request, res: Response) => {
 router.post('/', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id || (req as any).user?._id;
-    const { personName, personPhone, type, amount, dueDate, notes } = req.body;
+    const { personName, personPhone, type, amount, dueDate, notes, autoReminderEnabled } = req.body;
 
     if (!personName || !amount || !type) {
       return res.status(400).json({ success: false, message: 'Person name, amount, and type are required' });
@@ -105,7 +106,8 @@ router.post('/', async (req: Request, res: Response) => {
     const debt = await recordDebt(userId, personName, numAmount, type, {
       personPhone,
       dueDate: dueDate ? new Date(dueDate) : undefined,
-      notes
+      notes,
+      autoReminderEnabled: autoReminderEnabled !== undefined ? Boolean(autoReminderEnabled) : true
     });
 
     res.status(201).json({ success: true, debt });
@@ -141,7 +143,7 @@ router.put('/:id', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id || (req as any).user?._id;
     const { id } = req.params;
-    const { personName, personPhone, dueDate, notes, status, amount, type } = req.body;
+    const { personName, personPhone, dueDate, notes, status, amount, type, autoReminderEnabled } = req.body;
 
     const debt = await Debt.findOne({ _id: id, userId });
     if (!debt) {
@@ -150,7 +152,19 @@ router.put('/:id', async (req: Request, res: Response) => {
 
     if (personName) debt.personName = cleanPersonName(personName);
     if (personPhone !== undefined) debt.personPhone = personPhone.trim();
-    if (dueDate !== undefined) debt.dueDate = dueDate ? new Date(dueDate) : undefined;
+    if (dueDate !== undefined) {
+      const nextDueDate = dueDate ? new Date(dueDate) : undefined;
+      const prevStr = debt.dueDate ? new Date(debt.dueDate).toISOString().slice(0, 10) : '';
+      const nextStr = nextDueDate ? nextDueDate.toISOString().slice(0, 10) : '';
+      debt.dueDate = nextDueDate;
+      // Reset sent flag when the expected repayment date is changed
+      if (prevStr !== nextStr) {
+        debt.reminderSentDate = undefined;
+      }
+    }
+    if (autoReminderEnabled !== undefined) {
+      debt.autoReminderEnabled = Boolean(autoReminderEnabled);
+    }
     if (notes !== undefined) debt.notes = notes;
     if (type && ['lent', 'borrowed'].includes(type)) {
       debt.type = type;
@@ -176,6 +190,31 @@ router.put('/:id', async (req: Request, res: Response) => {
 
     await debt.save();
     res.json({ success: true, debt });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/debts/:id/send-reminder - Manually send polite WhatsApp assistant reminder to debtor
+router.post('/:id/send-reminder', async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id || (req as any).user?._id;
+    const debt = await Debt.findOne({ _id: req.params.id, userId });
+    if (!debt) {
+      return res.status(404).json({ success: false, message: 'হিসাব পাওয়া যায়নি' });
+    }
+
+    const result = await sendDebtPaymentReminder(debt, { isAuto: false });
+    if (!result.success) {
+      return res.status(400).json({ success: false, message: result.reason || 'রিমাইন্ডার পাঠানো যায়নি' });
+    }
+
+    const refreshed = await Debt.findById(debt._id);
+    res.json({
+      success: true,
+      message: `${debt.personName} (${result.sentTo})-এর হোয়াটসঅ্যাপে বিনয়ী রিমাইন্ডার পাঠানো হয়েছে!`,
+      debt: refreshed
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message });
   }

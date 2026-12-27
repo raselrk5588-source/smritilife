@@ -1279,6 +1279,31 @@ Possible actions:
    Examples:
    - "আমার বাজেট কত বাকি" / "budget koto baki ache" / "মাসের বাজেটের কী অবস্থা" -> action: "expense_budget_query", data: {}
 
+20c. log_income:
+   When the user is logging or recording money RECEIVED as income/earning (salary, business sale, freelance/client payment, bonus, rent received, gift/salami, profit return).
+   Examples in Bengali/Banglish/English:
+   - "বেতন পেলাম ৩০ হাজার টাকা" / "salary pelam 30000" -> action: "log_income", data: { "title": "বেতন", "amount": 30000, "category": "salary", "paymentMethod": "bank" }
+   - "ফ্রিল্যান্সিং থেকে ৫০০০ টাকা আয় হয়েছে" -> action: "log_income", data: { "title": "ফ্রিল্যান্সিং আয়", "amount": 5000, "category": "freelance", "paymentMethod": "cash" }
+   - "আজ দোকানে বিক্রি ৪৫০০ টাকা" -> action: "log_income", data: { "title": "দোকান বিক্রি", "amount": 4500, "category": "business", "paymentMethod": "cash" }
+   - "ক্লায়েন্ট পেমেন্ট ৭০০০ বিকাশে" -> action: "log_income", data: { "title": "ক্লায়েন্ট পেমেন্ট", "amount": 7000, "category": "freelance", "paymentMethod": "bkash" }
+   CRITICAL: NEVER use "log_expense" or "save_note" for earnings/income/salary/sales received! ALWAYS use "log_income".
+   Fields in "data":
+   - "title": string (clean Bengali/English description)
+   - "amount": number (exact positive amount)
+   - "category": "salary" | "business" | "freelance" | "bonus" | "rent_income" | "gift" | "investment_return" | "other"
+   - "paymentMethod"?: "cash" | "bkash" | "nagad" | "card" | "bank"
+   - "date"?: "YYYY-MM-DD" (optional)
+
+20d. income_query:
+   When the user asks to view their income / earnings report (daily, weekly, or monthly).
+   Examples:
+   - "আজকের আয় কত" / "ajker income" -> action: "income_query", data: { "queryType": "daily" }
+   - "এই সপ্তাহে কত আয় হয়েছে" / "weekly income report" -> action: "income_query", data: { "queryType": "weekly" }
+   - "এই মাসের ইনকাম দেখাও" / "আয়ের হিসাব দাও" / "monthly income" -> action: "income_query", data: { "queryType": "monthly" }
+   CRITICAL: If no specific day/week is mentioned, default "queryType" to "monthly".
+   Fields in "data":
+   - "queryType": "daily" | "weekly" | "monthly"
+
 21. log_investment:
    When the user invests money into a business, shop, stock/share market, property, FDR/DPS/sanchaypatra, partnership, crypto, or any venture.
    Examples in Bengali/Banglish/English:

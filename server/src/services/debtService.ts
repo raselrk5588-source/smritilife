@@ -1,8 +1,11 @@
 import mongoose from 'mongoose';
 import Debt, { IDebt, IDebtTransaction } from '../models/Debt';
+import User from '../models/User';
 import { bnToEnDigits, enToBnDigits, formatTaka } from './expenseService';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import SystemSettings from '../models/SystemSettings';
+import { sendMetaWhatsAppTemplate } from './wishDeliveryService';
+import { normalizeMobile } from '../utils/subscriptionHelper';
 
 export interface ParsedDebtItem {
   type: 'lent' | 'borrowed';
@@ -792,7 +795,7 @@ export const recordDebt = async (
   personName: string,
   amount: number,
   type: 'lent' | 'borrowed',
-  options?: { personPhone?: string; dueDate?: Date; notes?: string }
+  options?: { personPhone?: string; dueDate?: Date; notes?: string; autoReminderEnabled?: boolean }
 ): Promise<IDebt> => {
   const cleanName = cleanPersonName(personName);
 
@@ -806,6 +809,7 @@ export const recordDebt = async (
     status: 'pending',
     dueDate: options?.dueDate,
     notes: options?.notes,
+    autoReminderEnabled: options?.autoReminderEnabled !== undefined ? options.autoReminderEnabled : true,
     history: [
       {
         date: new Date(),
@@ -817,6 +821,168 @@ export const recordDebt = async (
   });
 
   return await newDebt.save();
+};
+
+/**
+ * Send a polite WhatsApp assistant reminder to a debtor (for a 'lent' / পাওনা debt).
+ * Uses Meta-approved Utility template (defaults to smriti_schedule_reminder) so it delivers
+ * reliably even outside the 24-hour WhatsApp customer-care window.
+ */
+export const sendDebtPaymentReminder = async (
+  debt: IDebt,
+  options?: { isAuto?: boolean; creditorUser?: { name?: string; mobile?: string; whatsapp?: string } | null }
+): Promise<{ success: boolean; reason?: string; sentTo?: string; dueDateBn?: string }> => {
+  if (debt.type !== 'lent') {
+    return { success: false, reason: 'শুধুমাত্র পাওনা (lent) হিসাবের জন্য রিমাইন্ডার পাঠানো যায়।' };
+  }
+
+  const remaining = Math.max(0, (debt.amount || 0) - (debt.paidAmount || 0));
+  if (debt.status === 'settled' || remaining <= 0) {
+    return { success: false, reason: 'এই হিসাবটি ইতিমধ্যেই পরিশোধ হয়ে গেছে।' };
+  }
+
+  const cleanPhone = normalizeMobile(debt.personPhone || '');
+  if (!/^01[3-9]\d{8}$/.test(cleanPhone)) {
+    return { success: false, reason: 'সঠিক ১১ সংখ্যার মোবাইল নম্বর দেওয়া নেই।' };
+  }
+
+  const creditor = options?.creditorUser
+    ? options.creditorUser
+    : await User.findById(debt.userId).select('name mobile whatsapp').lean().catch(() => null);
+
+  const creditorName = (creditor?.name || 'স্মৃতি লাইফ ব্যবহারকারী').trim();
+  const creditorPhoneRaw = normalizeMobile(creditor?.whatsapp || creditor?.mobile || '');
+  const creditorLabel = creditorPhoneRaw
+    ? `${creditorName} (${creditorPhoneRaw})-এর অ্যাসিস্ট্যান্ট`
+    : `${creditorName}-এর অ্যাসিস্ট্যান্ট`;
+
+  const refDate = debt.dueDate ? new Date(debt.dueDate) : new Date();
+  const dueDateBn = refDate.toLocaleDateString('bn-BD', {
+    timeZone: 'Asia/Dhaka',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric'
+  });
+
+  const amountBn = formatTaka(remaining);
+  const subjectText = `পাওনা টাকার বিনয়ী রিমাইন্ডার (${amountBn})`;
+  const politeBodyText = debt.dueDate
+    ? `প্রিয় ${debt.personName}, আশা করি ভালো আছেন। ${creditorName}-এর পাওনা ${amountBn} পরিশোধের সম্ভাব্য তারিখ ${dueDateBn}। সুবিধামতো পরিশোধের ব্যবস্থা করলে কৃতজ্ঞ থাকবো। ইতিমধ্যেই দিয়ে থাকলে এই বার্তাটি উপেক্ষা করুন। ধন্যবাদ।`
+    : `প্রিয় ${debt.personName}, আশা করি ভালো আছেন। ${creditorName}-এর পাওনা ${amountBn} সম্পর্কে আপনাকে বিনয়ের সাথে মনে করিয়ে দেওয়া হচ্ছে। সুবিধামতো পরিশোধের ব্যবস্থা করলে কৃতজ্ঞ থাকবো। ইতিমধ্যেই দিয়ে থাকলে এই বার্তাটি উপেক্ষা করুন। ধন্যবাদ।`;
+
+  const fallbackText =
+    `আসসালামু আলাইকুম!\n\n` +
+    `${creditorLabel} আপনাকে একটি বার্তা পাঠিয়েছেন।\n\n` +
+    `📌 *বিষয়:* ${subjectText}\n` +
+    `📅 *সময়:* ${dueDateBn}\n` +
+    `💬 *বার্তা:* "${politeBodyText}"\n\n` +
+    `_Smriti Life Assistant_`;
+
+  const templateName = process.env.WHATSAPP_DEBT_TEMPLATE_NAME || 'smriti_schedule_reminder';
+  const templateLang = process.env.WHATSAPP_DEBT_TEMPLATE_LANG || 'en';
+  const headerImageUrl = (
+    process.env.WHATSAPP_DEBT_HEADER_IMAGE_URL ||
+    process.env.WHATSAPP_REMINDER_HEADER_IMAGE_URL ||
+    'https://smritilife.com/robot-icon.png'
+  ).trim();
+
+  let sent = await sendMetaWhatsAppTemplate(
+    cleanPhone,
+    templateName,
+    [creditorLabel, subjectText, dueDateBn, politeBodyText],
+    templateLang,
+    undefined,
+    headerImageUrl || undefined,
+    fallbackText
+  );
+
+  if (!sent && headerImageUrl) {
+    sent = await sendMetaWhatsAppTemplate(
+      cleanPhone,
+      templateName,
+      [creditorLabel, subjectText, dueDateBn, politeBodyText],
+      templateLang,
+      undefined,
+      undefined,
+      fallbackText
+    );
+  }
+
+  // Fallback to direct WhatsApp text if template call fails (works if debtor messaged within 24h)
+  if (!sent) {
+    const token = process.env.WHATSAPP_ACCESS_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    if (token && phoneNumberId) {
+      const formattedTo = cleanPhone.startsWith('01') ? `88${cleanPhone}` : cleanPhone;
+      try {
+        const res = await fetch(`https://graph.facebook.com/v22.0/${phoneNumberId}/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: formattedTo,
+            type: 'text',
+            text: { body: fallbackText }
+          }),
+          signal: AbortSignal.timeout(10000)
+        });
+        sent = res.ok;
+      } catch {
+        sent = false;
+      }
+    }
+  }
+
+  if (!sent) {
+    return { success: false, reason: 'হোয়াটসঅ্যাপে রিমাইন্ডার পাঠানো যায়নি। নম্বরটি সঠিক ও হোয়াটসঅ্যাপে সক্রিয় আছে কি না যাচাই করুন।' };
+  }
+
+  const todayDhakaStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+  await Debt.updateOne(
+    { _id: debt._id },
+    {
+      $set: {
+        lastReminderSentAt: new Date(),
+        reminderSentDate: todayDhakaStr
+      },
+      $inc: { reminderCount: 1 }
+    }
+  );
+
+  // Notify creditor when sent automatically by scheduler
+  if (options?.isAuto) {
+    const creditorWa = normalizeMobile(creditor?.whatsapp || creditor?.mobile || '');
+    const token = process.env.WHATSAPP_ACCESS_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    if (creditorWa && token && phoneNumberId && creditorWa !== cleanPhone) {
+      const formattedCreditor = creditorWa.startsWith('01') ? `88${creditorWa}` : creditorWa;
+      const notifyMsg =
+        `📩 *পাওনা রিমাইন্ডার পাঠানো হয়েছে!*\n\n` +
+        `👤 *নাম:* ${debt.personName} (${cleanPhone})\n` +
+        `💰 *পরিমাণ:* ${amountBn}\n` +
+        `📅 *নির্ধারিত তারিখ:* ${dueDateBn}\n\n` +
+        `_স্মৃতি অ্যাসিস্ট্যান্ট বিনয়ের সাথে হোয়াটসঅ্যাপে রিমাইন্ডার পাঠিয়েছে।_`;
+      fetch(`https://graph.facebook.com/v22.0/${phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to: formattedCreditor,
+          type: 'text',
+          text: { body: notifyMsg }
+        }),
+        signal: AbortSignal.timeout(10000)
+      }).catch(() => {});
+    }
+  }
+
+  return { success: true, sentTo: cleanPhone, dueDateBn };
 };
 
 /**

@@ -17,6 +17,10 @@ export interface IDebt extends Document {
   status: 'pending' | 'partial' | 'settled';
   dueDate?: Date;
   notes?: string;
+  autoReminderEnabled?: boolean;
+  lastReminderSentAt?: Date;
+  reminderSentDate?: string;
+  reminderCount?: number;
   history: IDebtTransaction[];
   createdAt: Date;
   updatedAt: Date;
@@ -39,6 +43,10 @@ const debtSchema = new Schema<IDebt>({
   status: { type: String, enum: ['pending', 'partial', 'settled'], default: 'pending', index: true },
   dueDate: { type: Date },
   notes: { type: String },
+  autoReminderEnabled: { type: Boolean, default: true },
+  lastReminderSentAt: { type: Date },
+  reminderSentDate: { type: String },
+  reminderCount: { type: Number, default: 0 },
   history: [debtTransactionSchema]
 }, { timestamps: true });
 

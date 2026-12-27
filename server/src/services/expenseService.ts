@@ -214,6 +214,84 @@ export const EXPENSE_CATEGORIES: CategoryInfo[] = [
   }
 ];
 
+export const INCOME_CATEGORIES: CategoryInfo[] = [
+  {
+    id: 'salary',
+    nameBn: 'বেতন (Salary)',
+    icon: '💼',
+    keywords: ['বেতন', 'স্যালারি', 'salary', 'beton', 'payroll', 'মাহিনা']
+  },
+  {
+    id: 'business',
+    nameBn: 'ব্যবসা ও বিক্রি',
+    icon: '🏪',
+    keywords: ['ব্যবসা', 'বিক্রি', 'সেল', 'দোকান', 'business', 'sales', 'sell', 'profit', 'লাভ', 'মুনাফা']
+  },
+  {
+    id: 'freelance',
+    nameBn: 'ফ্রিল্যান্সিং ও প্রজেক্ট',
+    icon: '💻',
+    keywords: ['ফ্রিল্যান্স', 'প্রজেক্ট', 'ক্লায়েন্ট', 'ক্লায়েন্ট', 'freelance', 'project', 'client', 'fiverr', 'upwork', 'payment', 'পেমেন্ট']
+  },
+  {
+    id: 'bonus',
+    nameBn: 'বোনাস ও কমিশন',
+    icon: '🎁',
+    keywords: ['বোনাস', 'কমিশন', 'ইনসেনটিভ', 'bonus', 'commission', 'incentive', 'টিপস', 'tip']
+  },
+  {
+    id: 'rent_income',
+    nameBn: 'ভাড়া আয়',
+    icon: '🏠',
+    keywords: ['ভাড়া পেলাম', 'ভাড়া পেলাম', 'বাড়ি ভাড়া আয়', 'rent income', 'vara pelam', 'bhara pelam']
+  },
+  {
+    id: 'investment_return',
+    nameBn: 'বিনিয়োগ রিটার্ন',
+    icon: '📈',
+    keywords: ['লভ্যাংশ', 'ডিভিডেন্ড', 'সুদ', 'রিটার্ন', 'ম্যাচিউর', 'dividend', 'return', 'interest', 'roi']
+  },
+  {
+    id: 'gift',
+    nameBn: 'উপহার ও সালামি',
+    icon: '🧧',
+    keywords: ['উপহার', 'গিফট', 'সালামি', 'gift', 'salami', 'pocket money', 'হাতখরচ']
+  }
+];
+
+export const detectIncomeCategory = (text: string): { id: string; nameBn: string; icon: string } => {
+  const lower = (text || '').toLowerCase();
+  for (const cat of INCOME_CATEGORIES) {
+    for (const kw of cat.keywords) {
+      if (lower.includes(kw.toLowerCase())) {
+        return { id: cat.id, nameBn: cat.nameBn, icon: cat.icon };
+      }
+    }
+  }
+  return { id: 'other', nameBn: 'অন্যান্য আয়', icon: '💰' };
+};
+
+export const getIncomeCategoryById = (
+  categoryId: string,
+  fallbackText: string = ''
+): { id: string; nameBn: string; icon: string } => {
+  const normalized = (categoryId || '').trim().toLowerCase();
+  const byId = INCOME_CATEGORIES.find(c => c.id === normalized);
+  if (byId) {
+    return { id: byId.id, nameBn: byId.nameBn, icon: byId.icon };
+  }
+  if (normalized === 'other') {
+    return { id: 'other', nameBn: 'অন্যান্য আয়', icon: '💰' };
+  }
+  return detectIncomeCategory(`${categoryId} ${fallbackText}`.trim());
+};
+
+/**
+ * Shared Mongo filter matching only expense entries (treats legacy docs without entryType as expense).
+ */
+export const EXPENSE_ONLY_FILTER = { entryType: { $ne: 'income' as const } };
+export const INCOME_ONLY_FILTER = { entryType: 'income' as const };
+
 // Bengali numbers to English
 export const bnToEnDigits = (str: string): string => {
   const bnDigits = '০১২৩৪৫৬৭৮৯';
@@ -1168,6 +1246,7 @@ export const recordExpense = async (
   const finalNotes = notes || (normalizedTitle !== title ? title : undefined);
   const expense = await Expense.create({
     userId,
+    entryType: 'expense',
     title: normalizedTitle,
     amount,
     category: cat.id,
@@ -1177,6 +1256,355 @@ export const recordExpense = async (
     notes: finalNotes
   });
   return expense;
+};
+
+/**
+ * Record a new Income entry (stored in Expense collection with entryType: 'income')
+ */
+export const recordIncome = async (
+  userId: string | mongoose.Types.ObjectId,
+  title: string,
+  amount: number,
+  paymentMethod: string = 'cash',
+  date: Date = new Date(),
+  notes?: string,
+  explicitCategory?: string
+) => {
+  const cleanTitle = (title || '').trim() || 'আয়';
+  const cat = explicitCategory
+    ? getIncomeCategoryById(explicitCategory, cleanTitle)
+    : detectIncomeCategory(cleanTitle);
+
+  return await Expense.create({
+    userId,
+    entryType: 'income',
+    title: cleanTitle,
+    amount,
+    category: cat.id,
+    categoryBn: cat.nameBn,
+    paymentMethod,
+    date,
+    notes: notes?.trim() || undefined
+  });
+};
+
+/**
+ * Get Income Summary (Today, Last 7 Days / Weekly, This Month, Category Breakdown & Net Balance)
+ */
+export const getIncomeSummary = async (
+  userId: string | mongoose.Types.ObjectId,
+  targetDate: Date = new Date(),
+  monthExpenseTotalOverride?: number
+) => {
+  const dhakaDateStr = targetDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+  const startOfToday = new Date(`${dhakaDateStr}T00:00:00.000+06:00`);
+  const endOfToday = new Date(`${dhakaDateStr}T23:59:59.999+06:00`);
+
+  const [yearStr, monthStr, dayStr] = dhakaDateStr.split('-');
+  const startOfMonth = new Date(`${yearStr}-${monthStr}-01T00:00:00.000+06:00`);
+  const weekStartDate = new Date(Date.UTC(Number(yearStr), Number(monthStr) - 1, Number(dayStr) - 6));
+  const weekStartStr = weekStartDate.toISOString().slice(0, 10);
+  const startOfWeek = new Date(`${weekStartStr}T00:00:00.000+06:00`);
+
+  const [todayIncomes, weekIncomes, monthIncomes] = await Promise.all([
+    Expense.find({ userId, ...INCOME_ONLY_FILTER, date: { $gte: startOfToday, $lte: endOfToday } }).sort({ date: -1 }),
+    Expense.find({ userId, ...INCOME_ONLY_FILTER, date: { $gte: startOfWeek, $lte: endOfToday } }).sort({ date: -1 }),
+    Expense.find({ userId, ...INCOME_ONLY_FILTER, date: { $gte: startOfMonth, $lte: endOfToday } }).sort({ date: -1 })
+  ]);
+
+  const todayTotal = todayIncomes.reduce((sum, item) => sum + item.amount, 0);
+  const weekTotal = weekIncomes.reduce((sum, item) => sum + item.amount, 0);
+  const monthTotal = monthIncomes.reduce((sum, item) => sum + item.amount, 0);
+
+  let monthExpenseTotal = monthExpenseTotalOverride;
+  if (monthExpenseTotal === undefined) {
+    const monthExp = await Expense.find({
+      userId,
+      ...EXPENSE_ONLY_FILTER,
+      date: { $gte: startOfMonth, $lte: endOfToday }
+    }).select('amount').lean();
+    monthExpenseTotal = monthExp.reduce((sum, item) => sum + item.amount, 0);
+  }
+
+  const categoryMap = new Map<string, { nameBn: string; icon: string; amount: number; count: number }>();
+  for (const inc of monthIncomes) {
+    const cat = getIncomeCategoryById(inc.category, inc.title);
+    const existing = categoryMap.get(inc.category) || {
+      nameBn: inc.categoryBn || cat.nameBn,
+      icon: cat.icon,
+      amount: 0,
+      count: 0
+    };
+    existing.amount += inc.amount;
+    existing.count += 1;
+    categoryMap.set(inc.category, existing);
+  }
+
+  const categoryBreakdown = Array.from(categoryMap.entries()).map(([catId, data]) => ({
+    id: catId,
+    nameBn: data.nameBn,
+    icon: data.icon,
+    amount: data.amount,
+    count: data.count,
+    percentage: monthTotal > 0 ? Math.round((data.amount / monthTotal) * 100) : 0
+  })).sort((a, b) => b.amount - a.amount);
+
+  return {
+    todayTotal,
+    todayCount: todayIncomes.length,
+    weekTotal,
+    weekCount: weekIncomes.length,
+    monthTotal,
+    monthCount: monthIncomes.length,
+    netMonthBalance: monthTotal - monthExpenseTotal,
+    categoryBreakdown
+  };
+};
+
+export const getIncomeSummaryForDate = async (
+  userId: string | mongoose.Types.ObjectId,
+  targetDate: Date = new Date(),
+  dateLabelBn: string = 'আজকের'
+) => {
+  const dhakaDateStr = targetDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+  const startOfDay = new Date(`${dhakaDateStr}T00:00:00.000+06:00`);
+  const endOfDay = new Date(`${dhakaDateStr}T23:59:59.999+06:00`);
+  const [yearStr, monthStr] = dhakaDateStr.split('-');
+  const startOfMonth = new Date(`${yearStr}-${monthStr}-01T00:00:00.000+06:00`);
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  const lastDay = new Date(Number(yearStr), Number(monthStr), 0).getDate();
+  const endOfMonth = new Date(`${yearStr}-${monthStr}-${pad(lastDay)}T23:59:59.999+06:00`);
+
+  const [dateIncomes, monthIncomes] = await Promise.all([
+    Expense.find({ userId, ...INCOME_ONLY_FILTER, date: { $gte: startOfDay, $lte: endOfDay } }).sort({ date: -1 }),
+    Expense.find({ userId, ...INCOME_ONLY_FILTER, date: { $gte: startOfMonth, $lte: endOfMonth } }).select('amount').lean()
+  ]);
+
+  return {
+    dateIncomes,
+    dateTotal: dateIncomes.reduce((s, i) => s + i.amount, 0),
+    dateCount: dateIncomes.length,
+    monthTotal: monthIncomes.reduce((s, i) => s + i.amount, 0),
+    dateLabelBn
+  };
+};
+
+export const getIncomeSummaryForRange = async (
+  userId: string | mongoose.Types.ObjectId,
+  startDate: Date,
+  endDate: Date,
+  labelBn: string = 'এই সপ্তাহের (৭ দিন)'
+) => {
+  const rangeIncomes = await Expense.find({
+    userId,
+    ...INCOME_ONLY_FILTER,
+    date: { $gte: startDate, $lte: endDate }
+  }).sort({ date: -1 });
+
+  const dhakaDateStr = endDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+  const [yearStr, monthStr] = dhakaDateStr.split('-');
+  const startOfMonth = new Date(`${yearStr}-${monthStr}-01T00:00:00.000+06:00`);
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  const lastDay = new Date(Number(yearStr), Number(monthStr), 0).getDate();
+  const endOfMonth = new Date(`${yearStr}-${monthStr}-${pad(lastDay)}T23:59:59.999+06:00`);
+
+  const monthIncomes = await Expense.find({
+    userId,
+    ...INCOME_ONLY_FILTER,
+    date: { $gte: startOfMonth, $lte: endOfMonth }
+  }).select('amount').lean();
+
+  return {
+    rangeIncomes,
+    rangeTotal: rangeIncomes.reduce((s, i) => s + i.amount, 0),
+    rangeCount: rangeIncomes.length,
+    monthTotal: monthIncomes.reduce((s, i) => s + i.amount, 0),
+    labelBn
+  };
+};
+
+export const getIncomeSummaryForMonth = async (
+  userId: string | mongoose.Types.ObjectId,
+  year: number,
+  month: number,
+  monthLabelBn: string = 'চলতি মাসের'
+) => {
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  const startOfMonth = new Date(`${year}-${pad(month)}-01T00:00:00.000+06:00`);
+  const lastDay = new Date(year, month, 0).getDate();
+  const endOfMonth = new Date(`${year}-${pad(month)}-${pad(lastDay)}T23:59:59.999+06:00`);
+
+  const [monthIncomes, monthExpenses] = await Promise.all([
+    Expense.find({ userId, ...INCOME_ONLY_FILTER, date: { $gte: startOfMonth, $lte: endOfMonth } }).sort({ date: -1 }),
+    Expense.find({ userId, ...EXPENSE_ONLY_FILTER, date: { $gte: startOfMonth, $lte: endOfMonth } }).select('amount').lean()
+  ]);
+
+  const monthTotal = monthIncomes.reduce((s, i) => s + i.amount, 0);
+  const monthExpenseTotal = monthExpenses.reduce((s, i) => s + i.amount, 0);
+
+  const categoryMap = new Map<string, { nameBn: string; icon: string; amount: number; count: number }>();
+  for (const inc of monthIncomes) {
+    const cat = getIncomeCategoryById(inc.category, inc.title);
+    const existing = categoryMap.get(inc.category) || {
+      nameBn: inc.categoryBn || cat.nameBn,
+      icon: cat.icon,
+      amount: 0,
+      count: 0
+    };
+    existing.amount += inc.amount;
+    existing.count += 1;
+    categoryMap.set(inc.category, existing);
+  }
+
+  const categoryBreakdown = Array.from(categoryMap.entries()).map(([catId, data]) => ({
+    id: catId,
+    nameBn: data.nameBn,
+    icon: data.icon,
+    amount: data.amount,
+    count: data.count,
+    percentage: monthTotal > 0 ? Math.round((data.amount / monthTotal) * 100) : 0
+  })).sort((a, b) => b.amount - a.amount);
+
+  return {
+    monthIncomes,
+    monthTotal,
+    monthCount: monthIncomes.length,
+    monthExpenseTotal,
+    netBalance: monthTotal - monthExpenseTotal,
+    categoryBreakdown,
+    monthLabelBn
+  };
+};
+
+export const buildIncomeLoggedMessage = (
+  title: string,
+  amount: number,
+  category: { nameBn: string; icon: string },
+  dayTotal: number,
+  monthTotal: number,
+  dateLabelBn: string = 'আজকের'
+): string => {
+  const isBackdated = dateLabelBn && !dateLabelBn.includes('আজ');
+  return `✅ *আয় (Income) যুক্ত হয়েছে!*\n` +
+         `${category.icon} *খাত:* ${title} (${category.nameBn})\n` +
+         `💰 *পরিমাণ:* +${formatTaka(amount)}\n` +
+         (isBackdated ? `📅 *তারিখ:* ${dateLabelBn}\n` : '') +
+         `\n📈 *${dateLabelBn || 'আজকের'} মোট আয়:* ${formatTaka(dayTotal)}\n` +
+         `📅 *চলতি মাসের মোট আয়:* ${formatTaka(monthTotal)}\n\n` +
+         `💡 আয়ের হিসাব দেখতে লিখুন: "এই মাসের আয় কত"`;
+};
+
+export const buildDailyIncomeQueryMessage = (
+  incomes: IExpense[],
+  total: number,
+  monthTotal: number,
+  dateLabelBn: string = 'আজকের'
+): string => {
+  const label = dateLabelBn.includes('আজ') ? 'আজকের' : dateLabelBn;
+  if (incomes.length === 0) {
+    return `📈 *${label} আয়ের হিসাব খাতা*\n\n` +
+           `${label} কোনো আয় রেকর্ড করা নেই।\n` +
+           `📅 *চলতি মাসের মোট আয়:* ${formatTaka(monthTotal)}\n\n` +
+           `💡 আয় যোগ করতে লিখুন, যেমন: "বেতন পেলাম ৩০ হাজার"`;
+  }
+
+  const itemsList = incomes
+    .map((inc, idx) => {
+      const cat = getIncomeCategoryById(inc.category, inc.title);
+      return `${enToBnDigits(idx + 1)}. ${cat.icon} ${inc.title}: *+${formatTaka(inc.amount)}*`;
+    })
+    .join('\n');
+
+  return `📈 *${label} আয়ের হিসাব খাতা*\n\n` +
+         `${itemsList}\n\n` +
+         `──────────────\n` +
+         `💵 *${label} মোট আয়:* ${formatTaka(total)} (${enToBnDigits(incomes.length)}টি এন্ট্রি)\n` +
+         `📅 *চলতি মাসের মোট আয়:* ${formatTaka(monthTotal)}\n\n` +
+         `🌐 বিস্তারিত খাতা: https://smritilife.com/app/expenses`;
+};
+
+export const buildRangeIncomeQueryMessage = (
+  incomes: IExpense[],
+  total: number,
+  monthTotal: number,
+  labelBn: string = 'এই সপ্তাহের (৭ দিন)'
+): string => {
+  if (incomes.length === 0) {
+    return `📈 *${labelBn} আয়ের হিসাব খাতা*\n\n` +
+           `${labelBn} কোনো আয় রেকর্ড করা নেই।\n` +
+           `📅 *চলতি মাসের মোট আয়:* ${formatTaka(monthTotal)}\n\n` +
+           `💡 আয় যোগ করতে লিখুন, যেমন: "ফ্রিল্যান্সিং থেকে ৫০০০ টাকা আয় হয়েছে"`;
+  }
+
+  const itemsList = incomes
+    .map((inc, idx) => {
+      const cat = getIncomeCategoryById(inc.category, inc.title);
+      const dStr = new Date(inc.date).toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+      const [, mNum, dNum] = dStr.split('-').map(Number);
+      const shortDate = `${enToBnDigits(dNum)} ${BENGALI_MONTHS[mNum] || ''}`.trim();
+      return `${enToBnDigits(idx + 1)}. ${cat.icon} ${inc.title}: *+${formatTaka(inc.amount)}* _(${shortDate})_`;
+    })
+    .join('\n');
+
+  return `📈 *${labelBn} আয়ের হিসাব খাতা*\n\n` +
+         `${itemsList}\n\n` +
+         `──────────────\n` +
+         `💵 *${labelBn} মোট আয়:* ${formatTaka(total)} (${enToBnDigits(incomes.length)}টি এন্ট্রি)\n` +
+         `📅 *চলতি মাসের মোট আয়:* ${formatTaka(monthTotal)}\n\n` +
+         `🌐 বিস্তারিত খাতা: https://smritilife.com/app/expenses`;
+};
+
+export const buildMonthlyIncomeQueryMessage = (
+  monthTotal: number,
+  monthCount: number,
+  monthExpenseTotal: number,
+  categoryBreakdown: Array<{ nameBn: string; icon: string; amount: number; percentage: number }>,
+  monthLabelBn: string = 'চলতি মাসের',
+  monthIncomes?: IExpense[]
+): string => {
+  if (monthCount === 0) {
+    return `📈 *${monthLabelBn} আয়ের হিসাব খাতা*\n\n` +
+           `${monthLabelBn} এখনও কোনো আয় এন্ট্রি নেই।\n` +
+           `💸 *${monthLabelBn} মোট খরচ:* ${formatTaka(monthExpenseTotal)}\n\n` +
+           `💡 আয় যোগ করতে লিখুন, যেমন: "বেতন পেলাম ৩০ হাজার"`;
+  }
+
+  let itemsSection = '';
+  if (monthIncomes && monthIncomes.length > 0) {
+    const shown = monthIncomes.slice(0, 25);
+    const itemsList = shown
+      .map((inc, idx) => {
+        const cat = getIncomeCategoryById(inc.category, inc.title);
+        const dStr = new Date(inc.date).toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+        const [, mNum, dNum] = dStr.split('-').map(Number);
+        const shortDate = `${enToBnDigits(dNum)} ${BENGALI_MONTHS[mNum] || ''}`.trim();
+        return `${enToBnDigits(idx + 1)}. ${cat.icon} ${inc.title}: *+${formatTaka(inc.amount)}* _(${shortDate})_`;
+      })
+      .join('\n');
+    const moreText = monthIncomes.length > 25
+      ? `\n_...এবং আরও ${enToBnDigits(monthIncomes.length - 25)}টি এন্ট্রি_`
+      : '';
+    itemsSection = `📋 *আয়ের তালিকা:*\n${itemsList}${moreText}\n\n`;
+  }
+
+  const breakdownList = categoryBreakdown
+    .map(c => `• ${c.icon} ${c.nameBn}: *${formatTaka(c.amount)}* (${enToBnDigits(c.percentage)}%)`)
+    .join('\n');
+
+  const netBalance = monthTotal - monthExpenseTotal;
+  const netLine = netBalance >= 0
+    ? `✨ *নিট ব্যালেন্স (আয় − খরচ):* +${formatTaka(netBalance)}`
+    : `⚠️ *নিট ঘাটতি (আয় − খরচ):* -${formatTaka(Math.abs(netBalance))}`;
+
+  return `📈 *${monthLabelBn} আয়ের হিসাব খাতা*\n\n` +
+         itemsSection +
+         `📊 *খাতভিত্তিক আয়:*\n` +
+         `${breakdownList}\n\n` +
+         `──────────────\n` +
+         `💰 *মোট আয়:* ${formatTaka(monthTotal)} (${enToBnDigits(monthCount)}টি এন্ট্রি)\n` +
+         `💸 *মোট খরচ:* ${formatTaka(monthExpenseTotal)}\n` +
+         `${netLine}\n\n` +
+         `🌐 সম্পূর্ণ গ্রাফ ও খাতা দেখতে: https://smritilife.com/app/expenses`;
 };
 
 /**
@@ -1197,6 +1625,7 @@ export const getExpenseSummaryForDate = async (
   // Target date expenses
   const dateExpenses = await Expense.find({
     userId,
+    ...EXPENSE_ONLY_FILTER,
     date: { $gte: startOfDay, $lte: endOfDay }
   }).sort({ date: -1 });
 
@@ -1211,6 +1640,7 @@ export const getExpenseSummaryForDate = async (
 
   const monthExpenses = await Expense.find({
     userId,
+    ...EXPENSE_ONLY_FILTER,
     date: { $gte: startOfMonth, $lte: endOfMonth }
   });
   const monthTotal = monthExpenses.reduce((sum, item) => sum + item.amount, 0);
@@ -1241,6 +1671,7 @@ export const getExpenseSummaryForMonth = async (
 
   const monthExpenses = await Expense.find({
     userId,
+    ...EXPENSE_ONLY_FILTER,
     date: { $gte: startOfMonth, $lte: endOfMonth }
   }).sort({ date: -1 });
 
@@ -1295,6 +1726,7 @@ export const getExpenseSummary = async (userId: string | mongoose.Types.ObjectId
   // Today's expenses
   const todayExpenses = await Expense.find({
     userId,
+    ...EXPENSE_ONLY_FILTER,
     date: { $gte: startOfToday, $lte: endOfToday }
   }).sort({ date: -1 });
 
@@ -1303,6 +1735,7 @@ export const getExpenseSummary = async (userId: string | mongoose.Types.ObjectId
   // This month's expenses
   const monthExpenses = await Expense.find({
     userId,
+    ...EXPENSE_ONLY_FILTER,
     date: { $gte: startOfMonth, $lte: endOfToday }
   }).sort({ date: -1 });
 
@@ -1335,6 +1768,9 @@ export const getExpenseSummary = async (userId: string | mongoose.Types.ObjectId
 
   const budget = await getUserBudgetStatus(userId, monthTotal, targetDate);
 
+  // Include income stats (daily / weekly / monthly) without mixing into expense totals or budget
+  const income = await getIncomeSummary(userId, targetDate, monthTotal);
+
   return {
     todayExpenses,
     todayTotal,
@@ -1344,6 +1780,7 @@ export const getExpenseSummary = async (userId: string | mongoose.Types.ObjectId
     monthCount: monthExpenses.length,
     categoryBreakdown,
     budget,
+    income,
     dateStr: dhakaDateStr
   };
 };
@@ -1388,7 +1825,7 @@ export const buildDailyExpenseQueryMessage = (
 
   if (expenses.length === 0) {
     return `📝 *${label} খরচের হিসাব খাতা*\n\n` +
-           `ওই তারিখে আপনার কোনো খরচ রেকর্ড করা ছিল না।\n` +
+           `${label} কোনো খরচ রেকর্ড করা নেই।\n` +
            `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}` +
            `${budgetBlock}\n\n` +
            `💡 খরচ যোগ করতে লিখুন, যেমন: "${label.includes('গত') ? 'গতকাল' : 'আজ'} বাজার ৫০০ টাকা"`;
@@ -1405,7 +1842,7 @@ export const buildDailyExpenseQueryMessage = (
   return `📊 *${label} খরচের হিসাব খাতা*\n\n` +
          `${itemsList}\n\n` +
          `──────────────\n` +
-         `💵 *ওই দিনের মোট:* ${formatTaka(total)} (${enToBnDigits(expenses.length)}টি এন্ট্রি)\n` +
+         `💵 *${label} মোট:* ${formatTaka(total)} (${enToBnDigits(expenses.length)}টি এন্ট্রি)\n` +
          `📅 *চলতি মাসের মোট:* ${formatTaka(monthTotal)}` +
          `${budgetBlock}\n\n` +
          `🌐 বিস্তারিত খাতা: https://smritilife.com/app/expenses`;
@@ -1422,6 +1859,7 @@ export const getExpenseSummaryForRange = async (
 ) => {
   const rangeExpenses = await Expense.find({
     userId,
+    ...EXPENSE_ONLY_FILTER,
     date: { $gte: startDate, $lte: endDate }
   }).sort({ date: -1 });
 
@@ -1436,6 +1874,7 @@ export const getExpenseSummaryForRange = async (
 
   const monthExpenses = await Expense.find({
     userId,
+    ...EXPENSE_ONLY_FILTER,
     date: { $gte: startOfMonth, $lte: endOfMonth }
   });
   const monthTotal = monthExpenses.reduce((sum, item) => sum + item.amount, 0);

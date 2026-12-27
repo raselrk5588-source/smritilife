@@ -19,7 +19,9 @@ import {
   TrendingDown,
   TrendingUp,
   Receipt,
-  Pencil
+  Pencil,
+  Bell,
+  ExternalLink
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { fetchWithAuth } from '../utils/api';
@@ -41,6 +43,10 @@ interface IDebt {
   status: 'pending' | 'partial' | 'settled';
   dueDate?: string;
   notes?: string;
+  autoReminderEnabled?: boolean;
+  lastReminderSentAt?: string;
+  reminderSentDate?: string;
+  reminderCount?: number;
   history?: IDebtTransaction[];
   createdAt: string;
   updatedAt: string;
@@ -73,6 +79,8 @@ export default function Debts() {
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [notes, setNotes] = useState('');
+  const [autoReminderEnabled, setAutoReminderEnabled] = useState(true);
+  const [sendingReminderId, setSendingReminderId] = useState<string | null>(null);
 
   // Payment Modal
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
@@ -89,6 +97,7 @@ export default function Debts() {
   const [editAmount, setEditAmount] = useState('');
   const [editDueDate, setEditDueDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [editAutoReminderEnabled, setEditAutoReminderEnabled] = useState(true);
   const [editSubmitting, setEditSubmitting] = useState(false);
 
   const fetchDebtsData = async () => {
@@ -142,7 +151,8 @@ export default function Debts() {
           type: debtType,
           amount: numAmount,
           dueDate: dueDate || undefined,
-          notes: notes.trim() || undefined
+          notes: notes.trim() || undefined,
+          autoReminderEnabled: debtType === 'lent' ? autoReminderEnabled : false
         })
       });
 
@@ -154,6 +164,7 @@ export default function Debts() {
         setAmount('');
         setDueDate('');
         setNotes('');
+        setAutoReminderEnabled(true);
         fetchDebtsData();
       } else {
         const err = await res.json();
@@ -217,6 +228,7 @@ export default function Debts() {
         : ''
     );
     setEditNotes(debt.notes || '');
+    setEditAutoReminderEnabled(debt.autoReminderEnabled !== false);
   };
 
   const handleEditDebt = async (e: React.FormEvent) => {
@@ -240,7 +252,8 @@ export default function Debts() {
           type: editDebtType,
           amount: numAmount,
           dueDate: editDueDate || null,
-          notes: editNotes.trim()
+          notes: editNotes.trim(),
+          autoReminderEnabled: editDebtType === 'lent' ? editAutoReminderEnabled : false
         })
       });
 
@@ -285,6 +298,36 @@ export default function Debts() {
     setPayAmount(remaining.toString());
     setPayNote('');
     setIsPayModalOpen(true);
+  };
+
+  const handleSendAssistantReminder = async (debt: IDebt) => {
+    if (!debt.personPhone) {
+      window.open(getWhatsAppReminderUrl(debt), '_blank', 'noreferrer');
+      return;
+    }
+
+    const remaining = Math.max(0, debt.amount - debt.paidAmount);
+    if (!window.confirm(`${debt.personName} (${debt.personPhone})-কে স্মৃতি অ্যাসিস্ট্যান্টের মাধ্যমে ৳${remaining.toLocaleString('en-IN')} পাওনা পরিশোধের বিনয়ী হোয়াটসঅ্যাপ রিমাইন্ডার পাঠাতে চান?`)) {
+      return;
+    }
+
+    try {
+      setSendingReminderId(debt._id);
+      const res = await fetchWithAuth(`${import.meta.env.VITE_API_URL}/debts/${debt._id}/send-reminder`, {
+        method: 'POST'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        toast.success(data.message || 'বিনয়ী রিমাইন্ডার পাঠানো হয়েছে!');
+        fetchDebtsData();
+      } else {
+        toast.error(data.message || 'রিমাইন্ডার পাঠানো যায়নি');
+      }
+    } catch {
+      toast.error('নেটওয়ার্ক সমস্যা, পরে চেষ্টা করুন');
+    } finally {
+      setSendingReminderId(null);
+    }
   };
 
   // Build WhatsApp Reminder Link (তাগাদা বার্তা)
@@ -594,13 +637,25 @@ export default function Debts() {
                       )}
                     </div>
 
-                    {/* Notes & Due Date */}
-                    {(debt.notes || debt.dueDate) && (
+                    {/* Notes, Due Date & Auto-Reminder Status */}
+                    {(debt.notes || debt.dueDate || (isLent && !isSettled && (debt.lastReminderSentAt || (debt.personPhone && debt.autoReminderEnabled !== false)))) && (
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mb-3 px-1">
                         {debt.dueDate && (
                           <span className="flex items-center gap-1 bg-white px-2 py-0.5 rounded-md border border-slate-100 font-medium">
                             <Calendar className="w-3 h-3 text-slate-400" />
                             পরিশোধের তারিখ: {new Date(debt.dueDate).toLocaleDateString('bn-BD')}
+                          </span>
+                        )}
+                        {isLent && !isSettled && debt.lastReminderSentAt && (
+                          <span className="flex items-center gap-1 bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md border border-emerald-200 font-semibold">
+                            <CheckCircle2 className="w-3 h-3" />
+                            রিমাইন্ডার পাঠানো হয়েছে ({new Date(debt.lastReminderSentAt).toLocaleDateString('bn-BD')})
+                          </span>
+                        )}
+                        {isLent && !isSettled && !debt.lastReminderSentAt && debt.personPhone && debt.dueDate && debt.autoReminderEnabled !== false && (
+                          <span className="flex items-center gap-1 bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md border border-amber-200 font-semibold">
+                            <Bell className="w-3 h-3" />
+                            অটো রিমাইন্ডার চালু
                           </span>
                         )}
                         {debt.notes && (
@@ -615,17 +670,31 @@ export default function Debts() {
                   {/* Actions Footer */}
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 mt-2">
                     
-                    {/* Left: WhatsApp Reminder (Only for lent & not settled) */}
+                    {/* Left: WhatsApp Assistant Reminder (Only for lent & not settled) */}
                     {isLent && !isSettled ? (
-                      <a
-                        href={getWhatsAppReminderUrl(debt)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center space-x-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-xl border border-emerald-200 transition"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>তাগাদা পাঠান</span>
-                      </a>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={sendingReminderId === debt._id}
+                          onClick={() => handleSendAssistantReminder(debt)}
+                          className="inline-flex items-center space-x-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-xl border border-emerald-200 transition cursor-pointer disabled:opacity-50"
+                          title={debt.personPhone ? 'স্মৃতি অ্যাসিস্ট্যান্ট দিয়ে বিনয়ী হোয়াটসঅ্যাপ রিমাইন্ডার পাঠান' : 'নিজের হোয়াটসঅ্যাপ থেকে পাঠান'}
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{sendingReminderId === debt._id ? 'পাঠানো হচ্ছে...' : 'তাগাদা পাঠান'}</span>
+                        </button>
+                        {debt.personPhone && (
+                          <a
+                            href={getWhatsAppReminderUrl(debt)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-xl border border-emerald-100 transition"
+                            title="নিজের হোয়াটসঅ্যাপ থেকে সরাসরি পাঠান"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
                     ) : (
                       <div className="text-[11px] text-slate-400 flex items-center gap-1">
                         <Clock className="w-3 h-3" />
@@ -781,6 +850,21 @@ export default function Debts() {
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-slate-600"
                 />
               </div>
+
+              {debtType === 'lent' && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoReminderEnabled}
+                    onChange={e => setAutoReminderEnabled(e.target.checked)}
+                    className="mt-0.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span className="text-[11px] text-emerald-900 leading-relaxed">
+                    <strong className="block font-bold">স্বয়ংক্রিয় বিনয়ী রিমাইন্ডার (WhatsApp)</strong>
+                    নম্বর ও সম্ভাব্য তারিখ দেওয়া থাকলে নির্ধারিত দিনে (সকাল ১০টার পর) স্মৃতি অ্যাসিস্ট্যান্ট পাওনাদারকে বিনয়ের সাথে মনে করিয়ে দেবে।
+                  </span>
+                </label>
+              )}
 
               {/* Notes */}
               <div>
@@ -991,6 +1075,21 @@ export default function Debts() {
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                 />
               </div>
+
+              {editDebtType === 'lent' && (
+                <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editAutoReminderEnabled}
+                    onChange={e => setEditAutoReminderEnabled(e.target.checked)}
+                    className="mt-0.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span className="text-[11px] text-emerald-900 leading-relaxed">
+                    <strong className="block font-bold">স্বয়ংক্রিয় বিনয়ী রিমাইন্ডার (WhatsApp)</strong>
+                    নির্ধারিত দিনে পাওনাদারকে স্মৃতি অ্যাসিস্ট্যান্ট বিনয়ের সাথে রিমাইন্ডার পাঠাবে।
+                  </span>
+                </label>
+              )}
 
               <div>
                 <label className="text-xs font-bold text-slate-600 block mb-1">নোট / বিবরণ (ঐচ্ছিক)</label>
