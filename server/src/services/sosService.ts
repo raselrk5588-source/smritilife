@@ -196,7 +196,10 @@ const dispatchSinglePendingSosCall = async (entry: {
   }
 };
 
-function schedulePendingSosVoiceCall(entry: Omit<PendingSosContactCall, 'timer' | 'createdAt'>): void {
+function schedulePendingSosVoiceCall(
+  entry: Omit<PendingSosContactCall, 'timer' | 'createdAt'>,
+  extraDelayMs: number = 0
+): void {
   const key = normalizeMobile(entry.contactPhone);
   if (!key) return;
 
@@ -206,7 +209,7 @@ function schedulePendingSosVoiceCall(entry: Omit<PendingSosContactCall, 'timer' 
     pendingSosCalls.delete(key);
   }
 
-  const delayMs = SOS_CALL_DELAY_SECONDS * 1000;
+  const delayMs = SOS_CALL_DELAY_SECONDS * 1000 + Math.max(0, extraDelayMs);
   const timer = setTimeout(() => {
     dispatchSinglePendingSosCall(entry).catch((err) => {
       console.error('[SOS-Escalation] Timer dispatch error:', err?.message || err);
@@ -222,7 +225,7 @@ function schedulePendingSosVoiceCall(entry: Omit<PendingSosContactCall, 'timer' 
 
 /**
  * MongoDB-backed poller invoked every 15s by reminderScheduler.
- * Guarantees pending 5-minute SOS calls fire even if the server restarts/redeploys.
+ * Guarantees pending 2-minute SOS calls fire even if the server restarts/redeploys.
  */
 export async function processDuePendingSosCalls(): Promise<void> {
   try {
@@ -232,10 +235,14 @@ export async function processDuePendingSosCalls(): Promise<void> {
       'emergencyContactsNotified.callStatus': 'pending'
     }).limit(10);
 
+    let dispatchedInTick = 0;
     for (const alert of dueAlerts) {
       const locationHint = alert.location?.address || undefined;
       for (const c of alert.emergencyContactsNotified) {
         if (c.callStatus === 'pending') {
+          if (dispatchedInTick > 0) {
+            await new Promise((r) => setTimeout(r, 2500));
+          }
           await dispatchSinglePendingSosCall({
             alertId: alert._id.toString(),
             contactName: c.name,
@@ -245,6 +252,7 @@ export async function processDuePendingSosCalls(): Promise<void> {
             locationHint,
             note: alert.note
           });
+          dispatchedInTick++;
         }
       }
     }
@@ -577,20 +585,26 @@ export async function triggerSosAlert(params: TriggerSosParams): Promise<Trigger
   });
 
   // Schedule delayed AwajDigital voice calls ONLY for contacts who received WhatsApp and haven't responded yet
+  // Stagger each contact by 3 seconds so AwajDigital's 1 req/sec rate limit (HTTP 429) is never hit!
   if (shouldPlaceVoiceCalls) {
     const senderWhatsApp = user.whatsapp || user.mobile;
+    let staggerIdx = 0;
     for (const notif of notifications) {
       if (notif.status === 'sent') {
-        schedulePendingSosVoiceCall({
-          alertId: alert._id.toString(),
-          contactName: notif.name,
-          contactPhone: notif.phone,
-          userName,
-          userPhone,
-          senderWhatsApp,
-          locationHint,
-          note
-        });
+        schedulePendingSosVoiceCall(
+          {
+            alertId: alert._id.toString(),
+            contactName: notif.name,
+            contactPhone: notif.phone,
+            userName,
+            userPhone,
+            senderWhatsApp,
+            locationHint,
+            note
+          },
+          staggerIdx * 3000
+        );
+        staggerIdx++;
       }
     }
   }

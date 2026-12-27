@@ -22,6 +22,48 @@ const recordVoiceCallDiagnostic = async (message: string, details?: any) => {
 const AWAJ_BASE_URL = (process.env.AWAJ_API_BASE_URL || 'https://api.awajdigital.com/api').replace(/\/+$/, '');
 const SENDER_CACHE_TTL_MS = 10 * 60 * 1000;
 
+/**
+ * Helper to POST to AwajDigital with automatic retry on HTTP 429 (Too Many Requests).
+ */
+async function postAwajWith429Retry(
+  url: string,
+  apiToken: string,
+  bodyObj: Record<string, any>,
+  maxAttempts: number = 3
+): Promise<{ res: Response; data: any }> {
+  let lastRes!: Response;
+  let lastData: any = {};
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(bodyObj),
+      signal: AbortSignal.timeout(30000)
+    });
+
+    const data = (await res.json().catch(() => ({}))) as any;
+    lastRes = res;
+    lastData = data;
+
+    if (res.status === 429 && attempt < maxAttempts) {
+      const retrySec = Number(data?.errors?.[0]?.retryAfter ?? data?.retryAfter ?? 2);
+      const waitMs = Math.min(10000, Math.max(1500, Math.ceil((isNaN(retrySec) ? 2 : retrySec) * 1000) + 600 * attempt));
+      console.warn(`[VoiceCallService] AwajDigital 429 rate-limited (attempt ${attempt}/${maxAttempts}), retrying in ${waitMs}ms...`);
+      await new Promise((r) => setTimeout(r, waitMs));
+      continue;
+    }
+
+    return { res, data };
+  }
+
+  return { res: lastRes, data: lastData };
+}
+
 let cachedSender: { value: string; expiresAt: number } | null = null;
 
 export interface AlarmVoiceCallParams {
@@ -427,23 +469,17 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
   // Fallback: POST /api/broadcasts/direct-tts
   const fallbackReqId = `${requestId}_tts`;
   try {
-    const res = await fetch(`${AWAJ_BASE_URL}/broadcasts/direct-tts`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
+    const { res, data } = await postAwajWith429Retry(
+      `${AWAJ_BASE_URL}/broadcasts/direct-tts`,
+      apiToken,
+      {
         request_id: fallbackReqId,
         sender,
         phone_numbers: [recipient],
         texts: [resolvedAudio.scriptText]
-      }),
-      signal: AbortSignal.timeout(30000)
-    });
-
-    const data = (await res.json().catch(() => ({}))) as any;
+      },
+      3
+    );
     const isSoftError = data?.success === false || Boolean(data?.error);
 
     if (!res.ok || isSoftError) {
@@ -642,23 +678,17 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
   // Primary: POST /api/broadcasts/direct with free Edge-TTS audio_url to all guardians at once
   if (audioUrl) {
     try {
-      const directRes = await fetch(`${AWAJ_BASE_URL}/broadcasts/direct`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-          Accept: 'application/json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
+      const { res: directRes, data: directData } = await postAwajWith429Retry(
+        `${AWAJ_BASE_URL}/broadcasts/direct`,
+        apiToken,
+        {
           request_id: requestId,
           audio_url: audioUrl,
           sender,
           phone_numbers: validPhones
-        }),
-        signal: AbortSignal.timeout(30000)
-      });
-
-      const directData = (await directRes.json().catch(() => ({}))) as any;
+        },
+        3
+      );
       const isDirectSoftError =
         directData?.success === false ||
         Boolean(directData?.error) ||
@@ -691,23 +721,17 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
   // Fallback: POST /api/broadcasts/direct-tts
   const fallbackReqId = `${requestId}_tts`;
   try {
-    const res = await fetch(`${AWAJ_BASE_URL}/broadcasts/direct-tts`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
+    const { res, data } = await postAwajWith429Retry(
+      `${AWAJ_BASE_URL}/broadcasts/direct-tts`,
+      apiToken,
+      {
         request_id: fallbackReqId,
         sender,
         phone_numbers: validPhones,
         texts: validPhones.map(() => finalScriptText)
-      }),
-      signal: AbortSignal.timeout(30000)
-    });
-
-    const data = (await res.json().catch(() => ({}))) as any;
+      },
+      3
+    );
     const isSoftError =
       data?.success === false ||
       Boolean(data?.error) ||
