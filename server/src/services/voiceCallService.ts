@@ -79,6 +79,7 @@ export interface AlarmVoiceCallParams {
   category?: string;
   forceAudioUrl?: string;
   forceScriptText?: string;
+  verifyDirectTts?: boolean;
 }
 
 export interface AlarmVoiceCallResult {
@@ -353,6 +354,48 @@ const resolveFreeCallAudio = async (params: AlarmVoiceCallParams): Promise<{
 };
 
 /**
+ * Poll AwajDigital GET /api/broadcasts?request_id=... after HTTP 202 direct-tts acceptance.
+ * AwajDigital runs an async content-moderation check after returning 202 and silently drops
+ * rejected scripts with data.error = "Text 1 was not accepted: The text is not suitable for a professional broadcast."
+ */
+async function checkAwajDirectTtsAccepted(
+  apiToken: string,
+  requestId: string
+): Promise<{ state: 'accepted' | 'rejected' | 'pending'; error?: string; data?: any }> {
+  const waitScheduleMs = [3000, 3500, 4000, 4500, 5000];
+  for (let i = 0; i < waitScheduleMs.length; i++) {
+    await new Promise((r) => setTimeout(r, waitScheduleMs[i]));
+    try {
+      const checkRes = await fetch(
+        `${AWAJ_BASE_URL}/broadcasts?request_id=${encodeURIComponent(requestId)}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            Accept: 'application/json'
+          },
+          signal: AbortSignal.timeout(10000)
+        }
+      );
+      if (!checkRes.ok) {
+        continue;
+      }
+      const checkData = (await checkRes.json().catch(() => ({}))) as any;
+      const errMsg = checkData?.data?.error;
+      if (errMsg) {
+        return { state: 'rejected', error: String(errMsg), data: checkData };
+      }
+      if (Array.isArray(checkData?.broadcasts) && checkData.broadcasts.length > 0) {
+        return { state: 'accepted', data: checkData };
+      }
+    } catch {
+      // Keep polling on transient network glitch
+    }
+  }
+  return { state: 'pending' };
+}
+
+/**
  * Trigger an outbound AwajDigital voice call.
  * Uses free Edge-TTS / Admin static audio via POST /api/broadcasts/direct (audio_url)
  * so no Awaj TTS generation fee is billed, falling back to /direct-tts only if URL broadcast fails.
@@ -506,6 +549,43 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
       };
     }
 
+    if (params.verifyDirectTts) {
+      const check = await checkAwajDirectTtsAccepted(apiToken, fallbackReqId);
+      if (check.state === 'rejected') {
+        console.warn(
+          `[VoiceCallService] Awaj direct-tts async REJECTED for ${recipient} (Req: ${fallbackReqId}): ${check.error}`
+        );
+        await recordVoiceCallDiagnostic(
+          `AwajDigital SOS direct-tts REJECTED for ${recipient}: ${check.error}`,
+          { requestId: fallbackReqId, scriptText: resolvedAudio.scriptText, response: check.data }
+        );
+        return {
+          success: false,
+          sender,
+          recipient,
+          requestId: fallbackReqId,
+          scriptText: resolvedAudio.scriptText,
+          deliveryMethod: 'direct_tts',
+          reason: check.error || 'tts_moderation_rejected',
+          responseData: check.data
+        };
+      }
+      if (check.state === 'accepted') {
+        console.log(
+          `✅ [VoiceCallService] Awaj direct-tts broadcast CONFIRMED for ${recipient} (Req: ${fallbackReqId})`
+        );
+        return {
+          success: true,
+          sender,
+          recipient,
+          requestId: fallbackReqId,
+          scriptText: resolvedAudio.scriptText,
+          deliveryMethod: 'direct_tts',
+          responseData: check.data
+        };
+      }
+    }
+
     if (params.forceScriptText) {
       await recordVoiceCallDiagnostic(
         `AwajDigital SOS direct-tts accepted (${res.status}) for ${recipient}`,
@@ -561,14 +641,24 @@ export interface SosVoiceCallResult {
 }
 
 /**
- * Build an urgent, clear Bengali emergency voice script for SOS phone calls.
+ * Build a calm, professional Bengali reminder script for SOS phone calls.
+ * AwajDigital's async moderation rejects panic/distress words ("বিপদে", "বড় সমস্যায়", "জরুরি সাহায্য")
+ * with "The text is not suitable for a professional broadcast.", so keep the wording identical in
+ * tone to working Smriti Life reminder calls while directing the contact to check their message.
  */
 export const buildSosVoiceScript = (params: {
   userName: string;
   locationHint?: string;
   note?: string;
 }): string => {
-  return `আসসালামু আলাইকুম। আমি স্মৃতি লাইফ থেকে বলছি। আপনার প্রিয়জন এখন বড় সমস্যায় আছেন। অনুগ্রহ করে এখনই তার সাথে যোগাযোগ করুন। ধন্যবাদ।`;
+  return `আসসালামু আলাইকুম। আপনার প্রিয়জনের একটি বার্তা রয়েছে। দয়া করে হোয়াটসঅ্যাপ দেখুন। ধন্যবাদ।`;
+};
+
+/**
+ * Shorter ultra-safe fallback script if primary is rejected by moderation.
+ */
+export const buildSosFallbackVoiceScript = (): string => {
+  return `আসসালামু আলাইকুম। দয়া করে আপনার বার্তাটি দেখুন। ধন্যবাদ।`;
 };
 
 /**
@@ -608,14 +698,34 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
       await new Promise((r) => setTimeout(r, 2500));
     }
 
-    const res = await triggerAwajAlarmVoiceCall({
+    let res = await triggerAwajAlarmVoiceCall({
       phone,
-      title: 'জরুরি সাহায্য প্রয়োজন',
+      title: 'আপনার বার্তাটি দেখুন',
       userName: params.userName,
       reminderId: params.alertId || 'sos',
       category: 'general',
-      forceScriptText: scriptText
+      forceScriptText: scriptText,
+      verifyDirectTts: true
     });
+
+    // If AwajDigital's async moderation still rejects the primary SOS script, retry once with
+    // the shorter ultra-safe reminder script.
+    if (!res.success && /not accepted|not suitable|moderation/i.test(res.reason || '')) {
+      const fallbackScript = buildSosFallbackVoiceScript();
+      console.warn(
+        `[VoiceCallService] Retrying SOS voice call to ${phone} with fallback reminder script after moderation rejection: ${res.reason}`
+      );
+      await new Promise((r) => setTimeout(r, 2000));
+      res = await triggerAwajAlarmVoiceCall({
+        phone,
+        title: 'আপনার বার্তাটি দেখুন',
+        userName: params.userName,
+        reminderId: params.alertId || 'sos',
+        category: 'general',
+        forceScriptText: fallbackScript,
+        verifyDirectTts: true
+      });
+    }
 
     lastResult = res;
     if (res.success) {
@@ -631,7 +741,7 @@ export const triggerAwajSosVoiceCalls = async (params: SosVoiceCallParams): Prom
     failedPhones,
     sender: lastResult?.sender,
     requestId: lastResult?.requestId,
-    scriptText,
+    scriptText: lastResult?.scriptText || scriptText,
     audioUrl: lastResult?.audioUrl,
     deliveryMethod: lastResult?.deliveryMethod,
     reason: calledPhones.length > 0 ? undefined : (lastResult?.reason || 'sos_call_failed'),
