@@ -427,7 +427,7 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
       }
 
       if (directRes.status === 403 || directRes.status === 404) {
-        directAudioUnsupportedUntil = Date.now() + 60 * 60 * 1000;
+        directAudioUnsupportedUntil = Date.now() + 24 * 60 * 60 * 1000;
       }
 
       console.warn(
@@ -506,6 +506,13 @@ export const triggerAwajAlarmVoiceCall = async (params: AlarmVoiceCallParams): P
       };
     }
 
+    if (params.forceScriptText) {
+      await recordVoiceCallDiagnostic(
+        `AwajDigital SOS direct-tts accepted (${res.status}) for ${recipient}`,
+        { requestId: fallbackReqId, scriptText: resolvedAudio.scriptText, response: data }
+      );
+    }
+
     console.log(`📞 [VoiceCallService] Voice call queued via /broadcasts/direct-tts fallback to ${recipient} (Sender: ${sender}, Req: ${fallbackReqId}, Resp: ${JSON.stringify(data).slice(0, 300)})`);
     return {
       success: true,
@@ -561,8 +568,7 @@ export const buildSosVoiceScript = (params: {
   locationHint?: string;
   note?: string;
 }): string => {
-  // Keep strictly concise (<125 chars) and pure Bengali matching the exact length & format of working alarm calls
-  return `আসসালামু আলাইকুম। স্মৃতি লাইফ থেকে জরুরি কল। আপনার পরিচিত একজন সাহায্য চেয়েছেন। হোয়াটসঅ্যাপ দেখুন এবং এখনই কল করুন। ধন্যবাদ।`;
+  return `আসসালামু আলাইকুম। আমি স্মৃতি লাইফ থেকে বলছি। আপনার প্রিয়জন এই মুহূর্তে বিপদে আছেন এবং আপনার সাহায্য প্রয়োজন। অনুগ্রহ করে এখনই তার সাথে যোগাযোগ করুন। ধন্যবাদ।`;
 };
 
 /**
