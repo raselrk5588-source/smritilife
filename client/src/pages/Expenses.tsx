@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { 
   Plus, 
   Trash2, 
@@ -245,7 +246,7 @@ export default function Expenses() {
     try {
       setLoading(true);
       const [listRes, summaryRes] = await Promise.all([
-        fetchWithAuth(`${import.meta.env.VITE_API_URL}/expenses`),
+        fetchWithAuth(`${import.meta.env.VITE_API_URL}/expenses?entryType=expense`),
         fetchWithAuth(`${import.meta.env.VITE_API_URL}/expenses/summary`)
       ]);
 
@@ -501,13 +502,13 @@ export default function Expenses() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => openAddModal('income')}
-                className="px-3.5 py-2.5 rounded-full bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-300/40 text-emerald-100 font-bold text-xs active:scale-95 transition flex items-center gap-1 cursor-pointer"
+              <Link
+                to="/app/income"
+                className="px-3.5 py-2.5 rounded-full bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-300/40 text-emerald-100 font-bold text-xs active:scale-95 transition hidden sm:flex items-center gap-1"
               >
-                <Plus className="w-4 h-4 stroke-[3]" />
-                <span>নতুন আয়</span>
-              </button>
+                <ArrowUpRight className="w-4 h-4" />
+                <span>আয়ের খাতা</span>
+              </Link>
               <button
                 onClick={() => openAddModal('expense')}
                 className="px-4 py-2.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-500 hover:to-amber-600 text-slate-950 font-bold text-xs shadow-lg shadow-amber-500/30 active:scale-95 transition flex items-center gap-1.5 cursor-pointer"
@@ -537,21 +538,21 @@ export default function Expenses() {
       <div className="max-w-4xl mx-auto px-4 -mt-8 relative z-20 space-y-4">
         
         {/* Metric Cards Row */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {/* Today's Expense */}
           <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 relative overflow-hidden flex flex-col justify-between">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-500">আজকের খরচ</span>
-              <div className="w-7 h-7 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center">
-                <Calendar className="w-3.5 h-3.5" />
+              <span className="text-xs font-bold text-slate-500">আজকের মোট খরচ</span>
+              <div className="w-8 h-8 rounded-full bg-emerald-50 text-[#0A7756] flex items-center justify-center">
+                <Calendar className="w-4 h-4" />
               </div>
             </div>
             <div className="mt-2">
-              <h3 className="text-xl md:text-2xl font-black text-slate-900 font-mono tracking-tight">
+              <h3 className="text-2xl md:text-3xl font-black text-slate-900 font-mono tracking-tight">
                 ৳{summary ? Math.round(summary.todayTotal).toLocaleString('en-IN') : '০'}
               </h3>
-              <p className="text-[10px] text-slate-400 font-medium mt-0.5">
-                এন্ট্রি: <strong className="text-slate-700">{summary?.todayCount || 0}টি</strong>
+              <p className="text-[11px] text-slate-400 font-medium mt-0.5">
+                আজকের মোট এন্ট্রি: <strong className="text-slate-700">{summary?.todayCount || 0}টি</strong>
               </p>
             </div>
           </div>
@@ -559,124 +560,39 @@ export default function Expenses() {
           {/* This Month's Expense */}
           <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 relative overflow-hidden flex flex-col justify-between">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-500">মাসিক খরচ</span>
-              <div className="w-7 h-7 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center">
-                <TrendingUp className="w-3.5 h-3.5" />
+              <span className="text-xs font-bold text-slate-500">চলতি মাসের মোট</span>
+              <div className="w-8 h-8 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center">
+                <TrendingUp className="w-4 h-4" />
               </div>
             </div>
             <div className="mt-2">
-              <h3 className="text-xl md:text-2xl font-black text-amber-700 font-mono tracking-tight">
+              <h3 className="text-2xl md:text-3xl font-black text-emerald-800 font-mono tracking-tight">
                 ৳{summary ? Math.round(summary.monthTotal).toLocaleString('en-IN') : '০'}
               </h3>
-              <p className="text-[10px] text-slate-400 font-medium mt-0.5">
-                এন্ট্রি: <strong className="text-slate-700">{summary?.monthCount || 0}টি</strong>
+              <p className="text-[11px] text-slate-400 font-medium mt-0.5">
+                এই মাসের মোট এন্ট্রি: <strong className="text-slate-700">{summary?.monthCount || 0}টি</strong>
               </p>
             </div>
           </div>
 
-          {/* This Month's Income */}
-          <div className="bg-white rounded-3xl p-4 shadow-sm border border-emerald-200/80 relative overflow-hidden flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-500">মাসিক আয়</span>
-              <div className="w-7 h-7 rounded-full bg-emerald-50 text-[#0A7756] flex items-center justify-center">
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </div>
-            </div>
-            <div className="mt-2">
-              <h3 className="text-xl md:text-2xl font-black text-emerald-700 font-mono tracking-tight">
-                +৳{summary?.income ? Math.round(summary.income.monthTotal).toLocaleString('en-IN') : '০'}
-              </h3>
-              <p className="text-[10px] text-slate-400 font-medium mt-0.5">
-                আজ: ৳{summary?.income ? Math.round(summary.income.todayTotal).toLocaleString('en-IN') : '0'} • সপ্তাহ: ৳{summary?.income ? Math.round(summary.income.weekTotal).toLocaleString('en-IN') : '0'}
-              </p>
-            </div>
-          </div>
-
-          {/* Monthly Net Balance */}
+          {/* Top Expense Category */}
           <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 relative overflow-hidden flex flex-col justify-between">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-500">নিট ব্যালেন্স</span>
-              <div className="w-7 h-7 rounded-full bg-purple-50 text-purple-600 flex items-center justify-center">
-                <Wallet className="w-3.5 h-3.5" />
+              <span className="text-xs font-bold text-slate-500">সর্বোচ্চ খরচের খাত</span>
+              <div className="w-8 h-8 rounded-full bg-purple-50 text-purple-600 flex items-center justify-center">
+                <ShoppingBag className="w-4 h-4" />
               </div>
             </div>
             <div className="mt-2">
-              {(() => {
-                const net = summary?.income
-                  ? summary.income.netMonthBalance
-                  : -(summary?.monthTotal || 0);
-                return (
-                  <h3 className={`text-xl md:text-2xl font-black font-mono tracking-tight ${net >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
-                    {net >= 0 ? '+' : '-'}৳{Math.round(Math.abs(net)).toLocaleString('en-IN')}
-                  </h3>
-                );
-              })()}
-              <p className="text-[10px] text-slate-400 font-medium mt-0.5 truncate">
-                {topCategory ? `সর্বোচ্চ: ${topCategory.icon} ${topCategory.nameBn}` : 'আয় − খরচ'}
+              <h3 className="text-xl md:text-2xl font-bold text-slate-800 truncate">
+                {topCategory ? `${topCategory.icon} ${topCategory.nameBn}` : 'কোনো তথ্য নেই'}
+              </h3>
+              <p className="text-[11px] text-slate-400 font-medium mt-0.5">
+                {topCategory ? `মোট খরচের ${topCategory.percentage}% (৳${Math.round(topCategory.amount).toLocaleString('en-IN')})` : 'খরচ যোগ করুন'}
               </p>
             </div>
           </div>
         </div>
-
-        {/* Income Summary Card (Daily / Weekly / Monthly) */}
-        {summary?.income && (summary.income.monthCount > 0 || selectedEntryType === 'income') && (
-          <div className="bg-white rounded-3xl p-4 md:p-5 shadow-sm border border-emerald-200/80 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <ArrowUpRight className="w-4 h-4 text-emerald-600" />
-                <span>আয়ের রিপোর্ট (দৈনিক • সাপ্তাহিক • মাসিক)</span>
-              </h3>
-              <button
-                onClick={() => openAddModal('income')}
-                className="px-3 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer transition flex items-center gap-1"
-              >
-                <Plus className="w-3 h-3" />
-                <span>আয় যোগ করুন</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <div className="bg-emerald-50/70 rounded-2xl p-2.5 border border-emerald-100">
-                <span className="text-[10px] font-bold text-emerald-700 block">দৈনিক (আজকে)</span>
-                <span className="text-sm md:text-base font-black text-emerald-900 font-mono">
-                  ৳{Math.round(summary.income.todayTotal).toLocaleString('en-IN')}
-                </span>
-                <span className="text-[10px] text-slate-500 block">{summary.income.todayCount}টি এন্ট্রি</span>
-              </div>
-              <div className="bg-teal-50/70 rounded-2xl p-2.5 border border-teal-100">
-                <span className="text-[10px] font-bold text-teal-700 block">সাপ্তাহিক (৭ দিন)</span>
-                <span className="text-sm md:text-base font-black text-teal-900 font-mono">
-                  ৳{Math.round(summary.income.weekTotal).toLocaleString('en-IN')}
-                </span>
-                <span className="text-[10px] text-slate-500 block">{summary.income.weekCount}টি এন্ট্রি</span>
-              </div>
-              <div className="bg-emerald-100/60 rounded-2xl p-2.5 border border-emerald-200">
-                <span className="text-[10px] font-bold text-emerald-800 block">মাসিক (চলতি মাস)</span>
-                <span className="text-sm md:text-base font-black text-emerald-950 font-mono">
-                  ৳{Math.round(summary.income.monthTotal).toLocaleString('en-IN')}
-                </span>
-                <span className="text-[10px] text-slate-600 block">{summary.income.monthCount}টি এন্ট্রি</span>
-              </div>
-            </div>
-
-            {summary.income.categoryBreakdown.length > 0 && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                {summary.income.categoryBreakdown.map(cat => (
-                  <div key={cat.id} className="bg-emerald-50/40 rounded-2xl p-2 border border-emerald-100 flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 truncate">
-                      <span className="text-sm">{cat.icon}</span>
-                      <span className="text-[11px] font-semibold text-slate-700 truncate">{cat.nameBn}</span>
-                    </div>
-                    <div className="text-right pl-1">
-                      <span className="text-xs font-bold text-emerald-800 font-mono">+৳{Math.round(cat.amount).toLocaleString('en-IN')}</span>
-                      <span className="text-[10px] text-slate-400 block">{cat.percentage}%</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
 
         {/* Monthly Budget & Alert Tracker Card */}
         {summary?.budget && summary.budget.status !== 'unset' ? (() => {
@@ -879,28 +795,6 @@ export default function Expenses() {
           {/* Controls: Tabs, Search & Category Filter */}
           <div className="space-y-3">
             
-            {/* Entry Type Switcher (All / Expense / Income) */}
-            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-2xl w-fit text-xs font-bold">
-              <button
-                onClick={() => { setSelectedEntryType('all'); setSelectedCategory('all'); }}
-                className={`px-3.5 py-1.5 rounded-xl transition cursor-pointer ${selectedEntryType === 'all' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
-              >
-                সব লেনদেন
-              </button>
-              <button
-                onClick={() => { setSelectedEntryType('expense'); setSelectedCategory('all'); }}
-                className={`px-3.5 py-1.5 rounded-xl transition cursor-pointer ${selectedEntryType === 'expense' ? 'bg-amber-500 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
-              >
-                💸 খরচ
-              </button>
-              <button
-                onClick={() => { setSelectedEntryType('income'); setSelectedCategory('all'); setSelectedQuickItem('all'); }}
-                className={`px-3.5 py-1.5 rounded-xl transition cursor-pointer ${selectedEntryType === 'income' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
-              >
-                📈 আয়
-              </button>
-            </div>
-
             {/* Filter Tabs */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-2xl text-xs font-semibold">
@@ -908,7 +802,7 @@ export default function Expenses() {
                   onClick={() => { setActiveFilter('all'); setCustomDate(''); }}
                   className={`px-3 py-1.5 rounded-full transition cursor-pointer ${activeFilter === 'all' ? 'bg-white text-[#0A7756] shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
                 >
-                  সব সময়
+                  সব খরচ
                 </button>
                 <button
                   onClick={() => { setActiveFilter('today'); setCustomDate(''); }}

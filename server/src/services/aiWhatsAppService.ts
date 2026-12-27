@@ -1282,6 +1282,7 @@ Possible actions:
 20c. log_income:
    When the user is logging or recording money RECEIVED as income/earning (salary, business sale, freelance/client payment, bonus, rent received, gift/salami, profit return).
    Examples in Bengali/Banglish/English:
+   - "ajker income 1500 taka" / "আজকের আয় ১৫০০ টাকা" -> action: "log_income", data: { "title": "আয়", "amount": 1500, "category": "other", "paymentMethod": "cash" }
    - "বেতন পেলাম ৩০ হাজার টাকা" / "salary pelam 30000" -> action: "log_income", data: { "title": "বেতন", "amount": 30000, "category": "salary", "paymentMethod": "bank" }
    - "ফ্রিল্যান্সিং থেকে ৫০০০ টাকা আয় হয়েছে" -> action: "log_income", data: { "title": "ফ্রিল্যান্সিং আয়", "amount": 5000, "category": "freelance", "paymentMethod": "cash" }
    - "আজ দোকানে বিক্রি ৪৫০০ টাকা" -> action: "log_income", data: { "title": "দোকান বিক্রি", "amount": 4500, "category": "business", "paymentMethod": "cash" }

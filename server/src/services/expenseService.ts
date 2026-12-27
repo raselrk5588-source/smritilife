@@ -1053,6 +1053,15 @@ export const parseExpenseInput = (text: string, referenceDate: Date = new Date()
     return null;
   }
 
+  // Exclude income / earning operations so they never get logged as expenses
+  const isPayingOutSalary = /(?:বেতন\s*(?:দিলাম|দিয়েছি|দিয়েছে|দিতে|খরচ)|কর্মচারী\w*\s*বেতন|salary\s*(?:dilam|diyechi|paid|dewa))/i.test(clean);
+  const isIncomeRelated =
+    !isPayingOutSalary &&
+    /(?:আয়\b|আয়\b|আয়ের|আয়ের|ইনকাম|বেতন|স্যালারি|বোনাস|ফ্রিল্যান্স|সালামি|ভাড়া\s*পেলাম|ভাড়া\s*পেলাম|\b(?:income|incomes|incom|earning|earnings|salary|salaries|freelance|freelancing|bonus|salami|revenue)\b)/i.test(clean);
+  if (isIncomeRelated) {
+    return null;
+  }
+
   // Exclude complaints, feedback, or inquiries about reminders, wishes, messages, or bots
   const isNonExpenseTopic = /(?:wish|শুভেচ্ছা|birthday|জন্মদিন|reminder|রিমাইন্ডার|message|বার্তা|gadha|গাধা|keno\s*reminder|reminder\s*(?:hisabe|hisebe)|কেন\s*রিমাইন্ডার|রিমাইন্ডার\s*(?:হিসেবে|হিসাবে)|pathano\s*holo|পাঠানো\s*হলো|wish\s*kore|wish\s*patha)/i.test(clean);
   if (isNonExpenseTopic) {
@@ -1520,7 +1529,7 @@ export const buildDailyIncomeQueryMessage = (
          `──────────────\n` +
          `💵 *${label} মোট আয়:* ${formatTaka(total)} (${enToBnDigits(incomes.length)}টি এন্ট্রি)\n` +
          `📅 *চলতি মাসের মোট আয়:* ${formatTaka(monthTotal)}\n\n` +
-         `🌐 বিস্তারিত খাতা: https://smritilife.com/app/expenses`;
+         `🌐 বিস্তারিত খাতা: https://smritilife.com/app/income`;
 };
 
 export const buildRangeIncomeQueryMessage = (
@@ -1551,7 +1560,7 @@ export const buildRangeIncomeQueryMessage = (
          `──────────────\n` +
          `💵 *${labelBn} মোট আয়:* ${formatTaka(total)} (${enToBnDigits(incomes.length)}টি এন্ট্রি)\n` +
          `📅 *চলতি মাসের মোট আয়:* ${formatTaka(monthTotal)}\n\n` +
-         `🌐 বিস্তারিত খাতা: https://smritilife.com/app/expenses`;
+         `🌐 বিস্তারিত খাতা: https://smritilife.com/app/income`;
 };
 
 export const buildMonthlyIncomeQueryMessage = (
@@ -1604,7 +1613,91 @@ export const buildMonthlyIncomeQueryMessage = (
          `💰 *মোট আয়:* ${formatTaka(monthTotal)} (${enToBnDigits(monthCount)}টি এন্ট্রি)\n` +
          `💸 *মোট খরচ:* ${formatTaka(monthExpenseTotal)}\n` +
          `${netLine}\n\n` +
-         `🌐 সম্পূর্ণ গ্রাফ ও খাতা দেখতে: https://smritilife.com/app/expenses`;
+         `🌐 সম্পূর্ণ গ্রাফ ও খাতা দেখতে: https://smritilife.com/app/income`;
+};
+
+export interface ParsedIncome {
+  isQuery: boolean;
+  queryType?: 'daily' | 'weekly' | 'monthly';
+  targetDate?: Date;
+  dateLabelBn?: string;
+  title?: string;
+  amount?: number;
+  paymentMethod?: string;
+  incomeDate?: Date;
+}
+
+/**
+ * Deterministic parser for income logging & daily/weekly/monthly income queries.
+ */
+export const parseIncomeInput = (text: string, referenceDate: Date = new Date()): ParsedIncome | null => {
+  if (!text) return null;
+  const clean = text.trim();
+
+  const isPayingOutSalary = /(?:বেতন\s*(?:দিলাম|দিয়েছি|দিয়েছে|দিতে|খরচ)|কর্মচারী\w*\s*বেতন|salary\s*(?:dilam|diyechi|paid|dewa))/i.test(clean);
+  if (isPayingOutSalary) return null;
+
+  const hasIncomeKeyword = /(?:আয়\b|আয়\b|আয়ের|আয়ের|ইনকাম|বেতন|স্যালারি|বোনাস|ফ্রিল্যান্স|সালামি|ভাড়া\s*পেলাম|ভাড়া\s*পেলাম|\b(?:income|incomes|incom|earning|earnings|salary|salaries|freelance|freelancing|bonus|salami|revenue)\b)/i.test(clean);
+  if (!hasIncomeKeyword) return null;
+
+  const dateInfo = parseExpenseDate(clean, referenceDate);
+  const textWithoutDate = (dateInfo?.cleanedText !== undefined ? dateInfo.cleanedText : clean).trim();
+
+  // Convert shorthand like 30k / 30 হাজার into numbers before matching
+  const normalizedForNum = bnToEnDigits(textWithoutDate).replace(
+    /(\d+(?:\.\d+)?)\s*(?:k\b|হাজার|hajar|hazar\b)/gi,
+    (_, numStr) => String(Math.round(parseFloat(numStr) * 1000))
+  );
+
+  const amountMatches = normalizedForNum.match(/\d+(?:\.\d+)?/g);
+  const amount = amountMatches && amountMatches.length > 0
+    ? parseFloat(amountMatches[amountMatches.length - 1])
+    : NaN;
+
+  const isQuery = !amount || isNaN(amount) || amount <= 0 || /(?:কত|koto|মোট|mot|total|দেখা|দেখাও|dekha|dekhao|দাও|দেও|daw|dao|রিপোর্ট|report|হিসাব|hisab|hishab|list|লিস্ট|\?)/i.test(clean);
+
+  if (isQuery && (isNaN(amount) || amount <= 0)) {
+    if (/(?:সপ্তাহ|সপ্তাহের|গত\s*৭\s*দিন|৭\s*দিন|week|weekly|soptah|soptahe|7\s*days)/i.test(clean)) {
+      return { isQuery: true, queryType: 'weekly' };
+    }
+    if (/(?:আজ|আজকে|আজকের|গতকাল|গতকালের|aj|ajke|ajker|today|yesterday|gotokal|daily)/i.test(clean) || dateInfo?.dayDate) {
+      return {
+        isQuery: true,
+        queryType: 'daily',
+        targetDate: dateInfo?.dayDate?.date || referenceDate,
+        dateLabelBn: dateInfo?.dayDate?.dateLabelBn || 'আজকের'
+      };
+    }
+    return { isQuery: true, queryType: 'monthly' };
+  }
+
+  if (!isNaN(amount) && amount > 0) {
+    const paymentMethod = detectPaymentMethod(clean);
+    let title = normalizedForNum
+      .replace(new RegExp(String(Math.round(amount)), 'g'), '')
+      .replace(/(?:টাকা|taka|tk|৳|পেলাম|পাইছি|পেয়েছি|হয়েছে|হইছে|হলো|যোগ|করো|koro|add|pelam|paichi|peyechi|hoyeche|hoise|holo|bkash|বিকাশে?|nagad|নগদে?|card|কার্ডে?|bank|ব্যাংকে?|cash|নগদ|থেকে|theke|এসেছে|aslo|asheche|আসছে)/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!title || /^(?:income|incom|আয়|আয়|ইনকাম)$/i.test(title)) {
+      if (/বেতন|salary|beton/i.test(clean)) title = 'বেতন';
+      else if (/ফ্রিল্যান্স|freelance/i.test(clean)) title = 'ফ্রিল্যান্সিং আয়';
+      else if (/বোনাস|bonus/i.test(clean)) title = 'বোনাস';
+      else if (/ব্যবসা|বিক্রি|business|sale/i.test(clean)) title = 'ব্যবসা ও বিক্রি';
+      else title = 'আয়';
+    }
+
+    return {
+      isQuery: false,
+      title,
+      amount,
+      paymentMethod,
+      incomeDate: dateInfo?.dayDate?.date || referenceDate,
+      dateLabelBn: dateInfo?.dayDate?.dateLabelBn || 'আজকের'
+    };
+  }
+
+  return null;
 };
 
 /**

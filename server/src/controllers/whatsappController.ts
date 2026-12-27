@@ -44,6 +44,7 @@ import {
 import { getRamadanTimes, matchDistrict, RAMADAN_DUAS, formatBanglaTime, BD_DISTRICTS } from '../services/ramadanService';
 import {
   parseExpenseInput,
+  parseIncomeInput,
   recordExpense,
   recordIncome,
   getExpenseSummary,
@@ -5776,6 +5777,72 @@ export const receiveWebhook = async (req: Request, res: Response) => {
                   return;
                 }
               }
+            }
+          }
+
+          // 2.9A-Income: Deterministic Income Logging & Query (Daily / Weekly / Monthly)
+          const parsedIncome = parseIncomeInput(cleanText);
+          if (parsedIncome) {
+            if (parsedIncome.isQuery) {
+              const now = new Date();
+              const nowDhaka = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+              const [year, month, day] = nowDhaka.split('-').map(Number);
+
+              let reply = '';
+              if (parsedIncome.queryType === 'daily') {
+                const targetDate = parsedIncome.targetDate || now;
+                const iSummary = await getIncomeSummaryForDate(user._id, targetDate, parsedIncome.dateLabelBn || 'আজকের');
+                reply = buildDailyIncomeQueryMessage(
+                  iSummary.dateIncomes,
+                  iSummary.dateTotal,
+                  iSummary.monthTotal,
+                  iSummary.dateLabelBn
+                );
+              } else if (parsedIncome.queryType === 'weekly') {
+                const weekStartDate = new Date(Date.UTC(year, month - 1, day - 6));
+                const startDate = new Date(`${weekStartDate.toISOString().slice(0, 10)}T00:00:00.000+06:00`);
+                const endDate = new Date(`${nowDhaka}T23:59:59.999+06:00`);
+                const iSummary = await getIncomeSummaryForRange(user._id, startDate, endDate, 'এই সপ্তাহের (৭ দিন)');
+                reply = buildRangeIncomeQueryMessage(
+                  iSummary.rangeIncomes,
+                  iSummary.rangeTotal,
+                  iSummary.monthTotal,
+                  iSummary.labelBn
+                );
+              } else {
+                const iSummary = await getIncomeSummaryForMonth(user._id, year, month, 'এই মাসের');
+                reply = buildMonthlyIncomeQueryMessage(
+                  iSummary.monthTotal,
+                  iSummary.monthCount,
+                  iSummary.monthExpenseTotal,
+                  iSummary.categoryBreakdown,
+                  iSummary.monthLabelBn,
+                  iSummary.monthIncomes
+                );
+              }
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                (isVoiceNote && voiceTranscribedText) ? `🎤 _"${voiceTranscribedText}"_\n\n${reply}` : reply
+              );
+              return;
+            } else if (parsedIncome.title && parsedIncome.amount) {
+              const incDate = parsedIncome.incomeDate || new Date();
+              const saved = await recordIncome(user._id, parsedIncome.title, parsedIncome.amount, parsedIncome.paymentMethod, incDate);
+              const iSummary = await getIncomeSummaryForDate(user._id, incDate, parsedIncome.dateLabelBn || 'আজকের');
+              const cat = getIncomeCategoryById(saved.category, saved.title);
+              const reply = buildIncomeLoggedMessage(
+                saved.title,
+                saved.amount,
+                cat,
+                iSummary.dateTotal,
+                iSummary.monthTotal,
+                iSummary.dateLabelBn
+              );
+              await sendMetaWhatsAppMessage(
+                fromNumber,
+                (isVoiceNote && voiceTranscribedText) ? `🎤 _"${voiceTranscribedText}"_\n\n${reply}` : reply
+              );
+              return;
             }
           }
 

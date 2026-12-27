@@ -22,6 +22,7 @@ import Auth from './pages/Auth';
 import CompleteProfile from './pages/CompleteProfile';
 import Ramadan from './pages/Ramadan';
 import Expenses from './pages/Expenses';
+import Income from './pages/Income';
 import Debts from './pages/Debts';
 import Investments from './pages/Investments';
 import PeriodTracker from './pages/PeriodTracker';
@@ -84,6 +85,7 @@ function App() {
           <Route path="today-tasks" element={<TodayTasks />} />
           <Route path="ramadan" element={<Ramadan />} />
           <Route path="expenses" element={<Expenses />} />
+          <Route path="income" element={<Income />} />
           <Route path="debts" element={<Debts />} />
           <Route path="investments" element={<Investments />} />
           <Route path="period" element={<PeriodTracker />} />

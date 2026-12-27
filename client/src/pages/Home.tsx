@@ -412,26 +412,48 @@ export default function Home() {
           </Link>
         </div>
 
-        {/* Investment & Profit Tracker Entry Card */}
-        <Link
-          to="/app/investments"
-          className="bg-gradient-to-r from-[#0A7756] via-emerald-700 to-teal-700 text-white rounded-2xl p-3 sm:p-3.5 shadow-sm hover:shadow-md active:scale-[0.99] transition flex items-center justify-between group"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-              <TrendingUp className="w-5 h-5 text-white" />
+        {/* Income & Investment Trackers (2 Columns) */}
+        <div className="grid grid-cols-2 gap-2 sm:gap-3">
+          <Link
+            to="/app/income"
+            className="bg-gradient-to-r from-emerald-600 via-[#0A7756] to-teal-700 text-white rounded-2xl p-2.5 sm:p-3.5 shadow-sm hover:shadow-md active:scale-[0.99] transition flex items-center justify-between group"
+          >
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                <ArrowUpRight className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-xs sm:text-sm font-black tracking-tight truncate">
+                  {t('আয় খাতা (Income)', 'Income Tracker')}
+                </h4>
+                <p className="text-[10px] sm:text-[11px] text-emerald-100 font-medium truncate">
+                  {t('দৈনিক, সাপ্তাহিক ও মাসিক আয়', 'Daily, weekly & monthly')}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h4 className="text-xs sm:text-sm font-black tracking-tight truncate">
-                {t('ইনভেস্টমেন্ট ও লাভ-ক্ষতি', 'Investment & Profit')}
-              </h4>
-              <p className="text-[10px] sm:text-[11px] text-emerald-100 font-medium truncate">
-                {t('বিনিয়োগ, প্রাপ্ত টাকা ও প্রফিট ট্র্যাকার', 'Track invested amount, returns & ROI')}
-              </p>
+            <ChevronRight className="w-4 h-4 text-emerald-100 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+          </Link>
+
+          <Link
+            to="/app/investments"
+            className="bg-gradient-to-r from-[#063828] via-[#0A543A] to-emerald-800 text-white rounded-2xl p-2.5 sm:p-3.5 shadow-sm hover:shadow-md active:scale-[0.99] transition flex items-center justify-between group"
+          >
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-xs sm:text-sm font-black tracking-tight truncate">
+                  {t('ইনভেস্টমেন্ট ও লাভ-ক্ষতি', 'Investment & Profit')}
+                </h4>
+                <p className="text-[10px] sm:text-[11px] text-emerald-100 font-medium truncate">
+                  {t('বিনিয়োগ ও প্রফিট ট্র্যাকার', 'Invested, returns & ROI')}
+                </p>
+              </div>
             </div>
-          </div>
-          <ChevronRight className="w-4 h-4 text-emerald-100 shrink-0 group-hover:translate-x-0.5 transition-transform" />
-        </Link>
+            <ChevronRight className="w-4 h-4 text-emerald-100 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+          </Link>
+        </div>
 
         {/* Women Health & Maternal Care Section: Period & Pregnancy (2 Columns) */}
         <div className="grid grid-cols-2 gap-2 sm:gap-3">
