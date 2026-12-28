@@ -18,6 +18,7 @@ import UserDocument from '../models/UserDocument';
 import SystemSettings from '../models/SystemSettings';
 import Debt from '../models/Debt';
 import Expense from '../models/Expense';
+import UserUsageLog from '../models/UserUsageLog';
 import { checkUserAccess, normalizeMobile } from '../utils/subscriptionHelper';
 import { getMaintenanceStatus, updateMaintenanceCache } from '../services/maintenanceService';
 import { triggerSosAlert, updateEmergencyProfile, resolveSosAlert, acknowledgeSosContactResponse } from '../services/sosService';
@@ -2747,14 +2748,36 @@ export const receiveWebhook = async (req: Request, res: Response) => {
           return;
         }
 
-        // Update user activity timestamp (non-blocking for returning users)
-        user.lastActiveAt = new Date();
+        // Update user activity timestamp & daily usage log (non-blocking for returning users)
+        const nowActivity = new Date();
+        const dhakaDateStr = nowActivity.toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+        const msgSnippet = (userMessage || `[${message.type || 'media'}]`).trim().slice(0, 140);
+
+        user.lastActiveAt = nowActivity;
+        user.lastWhatsAppAt = nowActivity;
         if (!user.whatsapp) {
           user.whatsapp = fromNumber;
+          user.whatsappMessageCount = (user.whatsappMessageCount || 0) + 1;
           await user.save();
         } else {
-          User.updateOne({ _id: user._id }, { $set: { lastActiveAt: new Date() } }).catch(() => {});
+          User.updateOne(
+            { _id: user._id },
+            {
+              $set: { lastActiveAt: nowActivity, lastWhatsAppAt: nowActivity },
+              $inc: { whatsappMessageCount: 1 }
+            }
+          ).catch(() => {});
         }
+
+        UserUsageLog.updateOne(
+          { userId: user._id, dateStr: dhakaDateStr },
+          {
+            $inc: { whatsappCount: 1 },
+            $set: { lastWhatsAppAt: nowActivity },
+            $push: { recentMessages: { $each: [{ text: msgSnippet, at: nowActivity }], $slice: -10 } }
+          },
+          { upsert: true }
+        ).catch(() => {});
 
         // Any WhatsApp response (text, voice, or button click) cancels active alarm repeat ringers
         // and any pending post-final-reminder AwajDigital phone call escalation.

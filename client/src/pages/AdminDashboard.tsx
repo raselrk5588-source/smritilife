@@ -90,6 +90,74 @@ interface UserData {
   email: string;
   isSubscribed: boolean;
   createdAt: string;
+  lastActiveAt?: string;
+  lastWhatsAppAt?: string;
+  lastWebActiveAt?: string;
+  whatsappMessageCount?: number;
+  trialStartDate?: string;
+  trialEndDate?: string;
+  accessStatus?: 'PRO' | 'TRIAL_ACTIVE' | 'TRIAL_EXPIRED' | 'UNSUBSCRIBED';
+  isTrialActive?: boolean;
+  isTrialExpired?: boolean;
+  trialRemainingHours?: number;
+  usageSummary?: {
+    reminders: number;
+    notes: number;
+    expenses: number;
+    activeDays: number;
+    whatsappMessages: number;
+    webVisits: number;
+  };
+}
+
+interface UserActivityReport {
+  user: {
+    _id: string;
+    name: string;
+    mobile?: string;
+    whatsapp?: string;
+    createdAt: string;
+    trialStartDate?: string;
+    trialEndDate?: string;
+    isSubscribed: boolean;
+    lastActiveAt?: string;
+    lastWhatsAppAt?: string;
+    lastWebActiveAt?: string;
+    accessStatus: 'PRO' | 'TRIAL_ACTIVE' | 'TRIAL_EXPIRED' | 'UNSUBSCRIBED';
+    accessMessage: string;
+    trialRemainingHours: number;
+    trialRemainingDays: number;
+  };
+  counts: {
+    whatsappMessages: number;
+    webVisits: number;
+    activeDays: number;
+    reminders: number;
+    notes: number;
+    expenses: number;
+    incomes: number;
+    debts: number;
+    wishes: number;
+    documents: number;
+    investments: number;
+  };
+  dailyLogs: Array<{
+    dateStr: string;
+    whatsappCount: number;
+    webCount: number;
+    lastWhatsAppAt?: string;
+    lastWebAt?: string;
+  }>;
+  recentMessages: Array<{
+    text: string;
+    at: string;
+    dateStr: string;
+  }>;
+  recentActions: Array<{
+    kind: string;
+    title: string;
+    at: string;
+  }>;
 }
 
 interface WishTemplate {
@@ -184,8 +252,32 @@ export default function AdminDashboard() {
 
   // Search & Filter states
   const [userSearchTerm, setUserSearchTerm] = useState('');
-  const [userFilterStatus, setUserFilterStatus] = useState<'ALL' | 'SUBSCRIBED' | 'UNSUBSCRIBED'>('ALL');
+  const [userFilterStatus, setUserFilterStatus] = useState<'ALL' | 'TRIAL' | 'SUBSCRIBED' | 'UNSUBSCRIBED'>('ALL');
   const [logSearchTerm, setLogSearchTerm] = useState('');
+
+  // User Activity Report Modal State
+  const [selectedUserReport, setSelectedUserReport] = useState<UserActivityReport | null>(null);
+  const [loadingUserReport, setLoadingUserReport] = useState(false);
+
+  const handleOpenUserReport = async (userId: string) => {
+    try {
+      setLoadingUserReport(true);
+      setSelectedUserReport(null);
+      const res = await fetch(`${import.meta.env.VITE_API_URL}/admin/users/${userId}/report`, {
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success && json.report) {
+        setSelectedUserReport(json.report);
+      } else {
+        toast.error(json.message || 'ইউজারের রিপোর্ট লোড করা যায়নি');
+      }
+    } catch {
+      toast.error('রিপোর্ট লোড করতে সমস্যা হয়েছে');
+    } finally {
+      setLoadingUserReport(false);
+    }
+  };
 
   // Mobile Drawer State
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -567,9 +659,10 @@ export default function AdminDashboard() {
   // Filtered Data
   const filteredUsers = users.filter(u => {
     const matchesSearch = u.name?.toLowerCase().includes(userSearchTerm.toLowerCase()) || u.mobile?.includes(userSearchTerm);
-    const matchesFilter = 
-      userFilterStatus === 'ALL' ? true : 
-      userFilterStatus === 'SUBSCRIBED' ? u.isSubscribed === true : 
+    const matchesFilter =
+      userFilterStatus === 'ALL' ? true :
+      userFilterStatus === 'TRIAL' ? (u.accessStatus === 'TRIAL_ACTIVE' || u.accessStatus === 'TRIAL_EXPIRED' || Boolean(u.trialEndDate)) :
+      userFilterStatus === 'SUBSCRIBED' ? u.isSubscribed === true :
       u.isSubscribed === false;
     return matchesSearch && matchesFilter;
   });
@@ -1587,6 +1680,7 @@ export default function AdminDashboard() {
                         className="w-full sm:w-auto bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-8 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-slate-700 focus:outline-none focus:border-[#0A7756] focus:ring-1 focus:ring-[#0A7756] appearance-none"
                       >
                         <option value="ALL">সব ইউজার</option>
+                        <option value="TRIAL">ট্রায়াল ইউজার</option>
                         <option value="SUBSCRIBED">অ্যাক্টিভ সাবস্ক্রাইবার</option>
                         <option value="UNSUBSCRIBED">ইনঅ্যাক্টিভ ইউজার</option>
                       </select>
@@ -1635,11 +1729,30 @@ export default function AdminDashboard() {
                             <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full text-[11px] font-black border border-emerald-200/80 shrink-0">
                               <CheckCircle className="w-3.5 h-3.5 text-emerald-600" /> PRO সক্রিয়
                             </span>
+                          ) : user.isTrialActive ? (
+                            <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 px-2.5 py-1 rounded-full text-[11px] font-black border border-amber-200 shrink-0">
+                              <Clock className="w-3.5 h-3.5 text-amber-600" /> ট্রায়াল
+                            </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 bg-slate-100 text-slate-500 px-2.5 py-1 rounded-full text-[11px] font-bold border border-slate-200 shrink-0">
-                              <XCircle className="w-3.5 h-3.5 text-slate-400" /> ইনঅ্যাক্টিভ
+                              <XCircle className="w-3.5 h-3.5 text-slate-400" /> {user.isTrialExpired ? 'মেয়াদ শেষ' : 'ইনঅ্যাক্টিভ'}
                             </span>
                           )}
+                        </div>
+
+                        {/* Quick Usage Summary */}
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] bg-white rounded-xl px-3 py-2 border border-slate-100">
+                          <span className="font-bold text-slate-700">
+                            💬 WA: {user.usageSummary?.whatsappMessages || 0}টি
+                          </span>
+                          <span className="text-slate-300">•</span>
+                          <span className="font-semibold text-slate-600">
+                            📅 অ্যাক্টিভ: {user.usageSummary?.activeDays || 0} দিন
+                          </span>
+                          <span className="text-slate-300">•</span>
+                          <span className="text-slate-500">
+                            শেষ: {user.lastActiveAt ? new Date(user.lastActiveAt).toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' }) : 'ব্যবহার করেনি'}
+                          </span>
                         </div>
 
                         {/* Dates Grid: Join Date & Validity */}
@@ -1658,8 +1771,15 @@ export default function AdminDashboard() {
                           </div>
                         </div>
 
-                        {/* Bottom Actions: Toggle Subscription, WhatsApp Direct Link & Delete User */}
+                        {/* Bottom Actions: Report, Toggle Subscription, WhatsApp Direct Link & Delete User */}
                         <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            onClick={() => handleOpenUserReport(user._id)}
+                            className="py-2.5 px-3 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                            title="ব্যবহার ও WhatsApp রিপোর্ট দেখুন"
+                          >
+                            <BarChart3 className="w-3.5 h-3.5" /> রিপোর্ট
+                          </button>
                           <button
                             onClick={() => handleToggleSubscription(user._id, user.isSubscribed)}
                             className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold transition-all shadow-sm active:scale-95 flex items-center justify-center gap-1.5 ${
@@ -1711,8 +1831,8 @@ export default function AdminDashboard() {
                     <thead>
                       <tr className="border-b-2 border-slate-100 text-xs text-slate-400 font-bold uppercase tracking-wider">
                         <th className="pb-4 px-4">নাম ও ফোন</th>
-                        <th className="pb-4 px-4">যোগদানের তারিখ</th>
-                        <th className="pb-4 px-4">ভ্যালিডিটি</th>
+                        <th className="pb-4 px-4">যোগদান ও শেষ ব্যবহার</th>
+                        <th className="pb-4 px-4">ব্যবহারের হিসাব</th>
                         <th className="pb-4 px-4 text-center">স্ট্যাটাস</th>
                         <th className="pb-4 px-4 text-right">অ্যাকশন</th>
                       </tr>
@@ -1737,24 +1857,50 @@ export default function AdminDashboard() {
                               </div>
                             </td>
                             <td className="py-5 px-4 text-sm font-medium text-slate-500">
-                              {joinDate.toLocaleDateString('bn-BD', { year: 'numeric', month: 'long', day: 'numeric' })}
+                              <p>{joinDate.toLocaleDateString('bn-BD', { year: 'numeric', month: 'short', day: 'numeric' })}</p>
+                              <p className="text-xs text-slate-400 mt-0.5">
+                                শেষ ব্যবহার: {user.lastActiveAt
+                                  ? new Date(user.lastActiveAt).toLocaleString('bn-BD', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+                                  : 'এখনো করেনি'}
+                              </p>
                             </td>
-                            <td className="py-5 px-4 text-sm font-medium text-slate-500">
-                              {user.isSubscribed ? validUntil.toLocaleDateString('bn-BD', { year: 'numeric', month: 'long', day: 'numeric' }) : '-'}
+                            <td className="py-5 px-4 text-xs font-medium text-slate-600">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold border border-emerald-100">
+                                  💬 {user.usageSummary?.whatsappMessages || 0} WA
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold">
+                                  📅 {user.usageSummary?.activeDays || 0} দিন
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400 mt-1">
+                                রিমাইন্ডার: {user.usageSummary?.reminders || 0} • নোট: {user.usageSummary?.notes || 0} • খরচ: {user.usageSummary?.expenses || 0}
+                              </p>
                             </td>
                             <td className="py-5 px-4 text-center">
                               {user.isSubscribed ? (
                                 <span className="inline-flex items-center gap-1.5 bg-green-50 text-green-600 px-3 py-1.5 rounded-full text-xs font-bold border border-green-100 uppercase tracking-wide">
                                   <CheckCircle className="w-4 h-4" /> অ্যাক্টিভ
                                 </span>
+                              ) : user.isTrialActive ? (
+                                <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-700 px-3 py-1.5 rounded-full text-xs font-bold border border-amber-200 tracking-wide">
+                                  <Clock className="w-4 h-4" /> ট্রায়াল ({user.trialRemainingHours || 0}ঘ)
+                                </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1.5 bg-red-50 text-red-600 px-3 py-1.5 rounded-full text-xs font-bold border border-red-100 uppercase tracking-wide">
-                                  <XCircle className="w-4 h-4" /> ইনঅ্যাক্টিভ
+                                  <XCircle className="w-4 h-4" /> {user.isTrialExpired ? 'মেয়াদ শেষ' : 'ইনঅ্যাক্টিভ'}
                                 </span>
                               )}
                             </td>
                             <td className="py-5 px-4 text-right">
                               <div className="flex items-center justify-end gap-2">
+                                <button
+                                  onClick={() => handleOpenUserReport(user._id)}
+                                  className="px-3 py-2 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-all shadow-sm flex items-center gap-1 cursor-pointer"
+                                  title="ব্যবহার ও WhatsApp রিপোর্ট দেখুন"
+                                >
+                                  <BarChart3 className="w-3.5 h-3.5" /> রিপোর্ট
+                                </button>
                                 <button
                                   onClick={() => handleToggleSubscription(user._id, user.isSubscribed)}
                                   className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-sm active:scale-95 ${
@@ -2630,6 +2776,204 @@ export default function AdminDashboard() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* User Activity & Trial Usage Report Modal */}
+      {(loadingUserReport || selectedUserReport) && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-[24px] sm:rounded-[32px] max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-7 shadow-2xl border border-slate-100 animate-in zoom-in-95 duration-200">
+            {loadingUserReport ? (
+              <div className="py-16 text-center space-y-3">
+                <div className="w-10 h-10 border-4 border-[#0A7756] border-t-transparent rounded-full animate-spin mx-auto" />
+                <p className="text-sm font-bold text-slate-600">ইউজারের ব্যবহার রিপোর্ট লোড হচ্ছে...</p>
+              </div>
+            ) : selectedUserReport && (
+              <div className="space-y-5">
+                {/* Modal Header */}
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
+                        <BarChart3 className="w-5 h-5 text-indigo-600" />
+                        <span>{selectedUserReport.user.name}</span>
+                      </h3>
+                      <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                        selectedUserReport.user.accessStatus === 'PRO'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : selectedUserReport.user.accessStatus === 'TRIAL_ACTIVE'
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}>
+                        {selectedUserReport.user.accessStatus === 'PRO'
+                          ? 'PRO সক্রিয়'
+                          : selectedUserReport.user.accessStatus === 'TRIAL_ACTIVE'
+                            ? `ট্রায়াল চলছে (বাকি ${selectedUserReport.user.trialRemainingHours} ঘ)`
+                            : selectedUserReport.user.accessStatus === 'TRIAL_EXPIRED'
+                              ? 'ট্রায়াল মেয়াদ শেষ'
+                              : 'ইনঅ্যাক্টিভ'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 font-mono mt-1">
+                      📞 {selectedUserReport.user.mobile || selectedUserReport.user.whatsapp || 'নম্বর নেই'} • যোগদান: {new Date(selectedUserReport.user.createdAt).toLocaleDateString('bn-BD', { day: 'numeric', month: 'short', year: 'numeric' })}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setSelectedUserReport(null)}
+                    className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Last Active Highlights */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="bg-emerald-50/70 border border-emerald-100 rounded-2xl p-3">
+                    <span className="text-[10px] font-bold text-emerald-700 block">মোট WhatsApp মেসেজ</span>
+                    <span className="text-xl font-black text-emerald-900 font-mono">{selectedUserReport.counts.whatsappMessages}</span>
+                    <span className="text-[10px] text-slate-500 block mt-0.5">
+                      শেষ: {selectedUserReport.user.lastWhatsAppAt
+                        ? new Date(selectedUserReport.user.lastWhatsAppAt).toLocaleString('bn-BD', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+                        : 'কোনো মেসেজ নেই'}
+                    </span>
+                  </div>
+                  <div className="bg-indigo-50/70 border border-indigo-100 rounded-2xl p-3">
+                    <span className="text-[10px] font-bold text-indigo-700 block">মোট অ্যাক্টিভ দিন</span>
+                    <span className="text-xl font-black text-indigo-900 font-mono">{selectedUserReport.counts.activeDays} দিন</span>
+                    <span className="text-[10px] text-slate-500 block mt-0.5">
+                      ওয়েব ভিজিট: {selectedUserReport.counts.webVisits}
+                    </span>
+                  </div>
+                  <div className="bg-amber-50/70 border border-amber-100 rounded-2xl p-3">
+                    <span className="text-[10px] font-bold text-amber-700 block">শেষ ওয়েব ব্যবহার</span>
+                    <span className="text-xs font-black text-amber-900 block mt-1">
+                      {selectedUserReport.user.lastWebActiveAt
+                        ? new Date(selectedUserReport.user.lastWebActiveAt).toLocaleString('bn-BD', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+                        : 'ভিজিট করেনি'}
+                    </span>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                    <span className="text-[10px] font-bold text-slate-600 block">সর্বমোট কাজ/এন্ট্রি</span>
+                    <span className="text-xl font-black text-slate-900 font-mono">
+                      {selectedUserReport.counts.reminders + selectedUserReport.counts.notes + selectedUserReport.counts.expenses + selectedUserReport.counts.incomes + selectedUserReport.counts.debts}
+                    </span>
+                    <span className="text-[10px] text-slate-500 block mt-0.5">সব ফিচার মিলিয়ে</span>
+                  </div>
+                </div>
+
+                {/* Feature Usage Breakdown */}
+                <div>
+                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">কোন ফিচার কতটুকু ব্যবহার করেছে</h4>
+                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 text-center">
+                    {[
+                      { label: 'রিমাইন্ডার', val: selectedUserReport.counts.reminders },
+                      { label: 'নোট', val: selectedUserReport.counts.notes },
+                      { label: 'খরচ', val: selectedUserReport.counts.expenses },
+                      { label: 'আয়', val: selectedUserReport.counts.incomes },
+                      { label: 'দেনা-পাওনা', val: selectedUserReport.counts.debts },
+                      { label: 'উইশ', val: selectedUserReport.counts.wishes },
+                      { label: 'ফাইল', val: selectedUserReport.counts.documents },
+                      { label: 'বিনিয়োগ', val: selectedUserReport.counts.investments }
+                    ].map((item) => (
+                      <div key={item.label} className="bg-slate-50 rounded-xl p-2 border border-slate-100">
+                        <span className="text-sm font-black text-slate-800 block font-mono">{item.val}</span>
+                        <span className="text-[10px] font-semibold text-slate-500 block truncate">{item.label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Date-by-date Usage Log */}
+                <div>
+                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                    কবে কবে ব্যবহার করেছে (তারিখ অনুযায়ী)
+                  </h4>
+                  {selectedUserReport.dailyLogs.length === 0 ? (
+                    <div className="text-xs text-slate-400 bg-slate-50 rounded-2xl p-4 text-center border border-slate-100">
+                      এখনো কোনো দৈনিক ব্যবহারের লগ রেকর্ড হয়নি (অ্যাক্টিভিটি হলেই এখানে তারিখ দেখাবে)।
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 text-slate-500 font-bold">
+                          <tr>
+                            <th className="py-2 px-3 text-left">তারিখ</th>
+                            <th className="py-2 px-3 text-center">WhatsApp মেসেজ</th>
+                            <th className="py-2 px-3 text-center">ওয়েব ব্যবহার</th>
+                            <th className="py-2 px-3 text-right">শেষ সময়</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {selectedUserReport.dailyLogs.map((log) => {
+                            const lastTime = log.lastWhatsAppAt || log.lastWebAt;
+                            return (
+                              <tr key={log.dateStr} className="hover:bg-slate-50/70">
+                                <td className="py-2 px-3 font-bold text-slate-800">
+                                  {new Date(`${log.dateStr}T12:00:00+06:00`).toLocaleDateString('bn-BD', { day: 'numeric', month: 'short', year: 'numeric' })}
+                                </td>
+                                <td className="py-2 px-3 text-center font-mono font-bold text-emerald-700">
+                                  {log.whatsappCount}টি
+                                </td>
+                                <td className="py-2 px-3 text-center font-mono font-semibold text-indigo-700">
+                                  {log.webCount} বার
+                                </td>
+                                <td className="py-2 px-3 text-right text-slate-500">
+                                  {lastTime ? new Date(lastTime).toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }) : '-'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Recent WhatsApp Messages */}
+                {selectedUserReport.recentMessages.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                      সাম্প্রতিক WhatsApp মেসেজ
+                    </h4>
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                      {selectedUserReport.recentMessages.map((m, idx) => (
+                        <div key={idx} className="bg-emerald-50/50 border border-emerald-100 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                          <span className="text-slate-800 font-medium truncate">💬 {m.text}</span>
+                          <span className="text-[10px] text-slate-400 shrink-0 font-mono">
+                            {new Date(m.at).toLocaleString('bn-BD', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Recent Created Items */}
+                {selectedUserReport.recentActions.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                      সাম্প্রতিক তৈরি করা তথ্য
+                    </h4>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                      {selectedUserReport.recentActions.map((act, idx) => (
+                        <div key={idx} className="bg-slate-50 border border-slate-100 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] font-bold text-slate-600 shrink-0">
+                              {act.kind}
+                            </span>
+                            <span className="text-slate-800 font-medium truncate">{act.title}</span>
+                          </div>
+                          <span className="text-[10px] text-slate-400 shrink-0">
+                            {new Date(act.at).toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

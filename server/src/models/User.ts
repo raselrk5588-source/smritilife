@@ -28,6 +28,9 @@ export interface IUser extends Document {
   deviceIds: string[];
   lastFollowUpDate?: string;
   lastActiveAt?: Date;
+  lastWhatsAppAt?: Date;
+  lastWebActiveAt?: Date;
+  whatsappMessageCount?: number;
   honorific?: string;
   district?: string;
   bloodGroup?: string;
@@ -71,6 +74,9 @@ const UserSchema: Schema = new Schema(
     deviceIds: { type: [String], default: [] },
     lastFollowUpDate: { type: String },
     lastActiveAt: { type: Date },
+    lastWhatsAppAt: { type: Date },
+    lastWebActiveAt: { type: Date },
+    whatsappMessageCount: { type: Number, default: 0 },
     honorific: { type: String },
     district: { type: String, default: 'Dhaka' },
     bloodGroup: { type: String, default: '' },

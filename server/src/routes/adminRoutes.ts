@@ -1,5 +1,5 @@
 import express from 'express';
-import { protectAdmin, setupAdmin, loginAdmin, getAnalytics, getUsers, toggleSubscription, deleteUser, createDemoUser, getTemplates, createTemplate, updateTemplate, deleteTemplate, getSettings, updateSettings, getAllReminders, deleteAnyReminder, getAllWishes, deleteAnyWish, getErrorLogs, logClientError, getTrainingRules, createTrainingRule, updateTrainingRule, deleteTrainingRule, getVoiceAudios, createVoiceAudio, updateVoiceAudio, deleteVoiceAudio, updateVoiceCallMode, sendTestVoiceAudioCall } from '../controllers/adminController';
+import { protectAdmin, setupAdmin, loginAdmin, getAnalytics, getUsers, getUserActivityReport, toggleSubscription, deleteUser, createDemoUser, getTemplates, createTemplate, updateTemplate, deleteTemplate, getSettings, updateSettings, getAllReminders, deleteAnyReminder, getAllWishes, deleteAnyWish, getErrorLogs, logClientError, getTrainingRules, createTrainingRule, updateTrainingRule, deleteTrainingRule, getVoiceAudios, createVoiceAudio, updateVoiceAudio, deleteVoiceAudio, updateVoiceCallMode, sendTestVoiceAudioCall } from '../controllers/adminController';
 import { getVisitorAnalytics } from '../controllers/visitorController';
 
 const router = express.Router();
@@ -13,6 +13,7 @@ router.use(protectAdmin as any);
 router.get('/analytics', getAnalytics);
 router.get('/visitor-analytics', getVisitorAnalytics);
 router.get('/users', getUsers);
+router.get('/users/:id/report', getUserActivityReport);
 router.post('/users/create-demo', createDemoUser);
 router.put('/users/:id/subscribe', toggleSubscription);
 router.delete('/users/:id', deleteUser);

@@ -12,6 +12,9 @@ import SpecialDate from '../models/SpecialDate';
 import Contact from '../models/Contact';
 import UserDocument from '../models/UserDocument';
 import OtpToken from '../models/OtpToken';
+import UserUsageLog from '../models/UserUsageLog';
+import Investment from '../models/Investment';
+import { checkUserAccess } from '../utils/subscriptionHelper';
 
 import SystemLog from '../models/SystemLog';
 import WishTemplate from '../models/WishTemplate';
@@ -122,11 +125,183 @@ export const getAnalytics = async (req: Request, res: Response) => {
   }
 };
 
-// Fetch all users with basic stats
+// Fetch all users with basic usage stats & trial status
 export const getUsers = async (req: Request, res: Response) => {
   try {
-    const users = await User.find().select('-__v').sort({ createdAt: -1 });
-    res.json({ success: true, users });
+    const users = await User.find().select('-__v').sort({ createdAt: -1 }).lean();
+
+    const [remAgg, noteAgg, expAgg, usageAgg] = await Promise.all([
+      Reminder.aggregate([{ $group: { _id: '$userId', count: { $sum: 1 } } }]),
+      Note.aggregate([{ $group: { _id: '$userId', count: { $sum: 1 } } }]),
+      Expense.aggregate([{ $group: { _id: '$userId', count: { $sum: 1 } } }]),
+      UserUsageLog.aggregate([
+        {
+          $group: {
+            _id: '$userId',
+            activeDays: { $sum: 1 },
+            waCount: { $sum: '$whatsappCount' },
+            webCount: { $sum: '$webCount' }
+          }
+        }
+      ])
+    ]);
+
+    const toMap = (rows: any[]) => {
+      const m = new Map<string, any>();
+      for (const r of rows) {
+        if (r?._id) m.set(String(r._id), r);
+      }
+      return m;
+    };
+    const remMap = toMap(remAgg);
+    const noteMap = toMap(noteAgg);
+    const expMap = toMap(expAgg);
+    const usageMap = toMap(usageAgg);
+
+    const enrichedUsers = users.map((u: any) => {
+      const id = String(u._id);
+      const access = checkUserAccess(u);
+      const uStat = usageMap.get(id);
+      return {
+        ...u,
+        accessStatus: access.status,
+        isTrialActive: access.isTrial,
+        isTrialExpired: access.isExpired,
+        trialRemainingHours: access.trialRemainingHours,
+        usageSummary: {
+          reminders: remMap.get(id)?.count || 0,
+          notes: noteMap.get(id)?.count || 0,
+          expenses: expMap.get(id)?.count || 0,
+          activeDays: uStat?.activeDays || 0,
+          whatsappMessages: u.whatsappMessageCount || uStat?.waCount || 0,
+          webVisits: uStat?.webCount || 0
+        }
+      };
+    });
+
+    res.json({ success: true, users: enrichedUsers });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Detailed per-user activity & trial usage report
+export const getUserActivityReport = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user: any = await User.findById(id).select('-__v').lean();
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'ইউজার পাওয়া যায়নি।' });
+    }
+
+    const access = checkUserAccess(user);
+
+    const [
+      remindersCount,
+      notesCount,
+      expensesCount,
+      incomesCount,
+      debtsCount,
+      wishesCount,
+      docsCount,
+      investmentsCount,
+      dailyLogs,
+      recentReminders,
+      recentNotes,
+      recentExpenses
+    ] = await Promise.all([
+      Reminder.countDocuments({ userId: id }),
+      Note.countDocuments({ userId: id }),
+      Expense.countDocuments({ userId: id, entryType: { $ne: 'income' } }),
+      Expense.countDocuments({ userId: id, entryType: 'income' }),
+      Debt.countDocuments({ userId: id }),
+      Wish.countDocuments({ userId: id }),
+      UserDocument.countDocuments({ userId: id }),
+      Investment.countDocuments({ userId: id }),
+      UserUsageLog.find({ userId: id }).sort({ dateStr: -1 }).limit(30).lean(),
+      Reminder.find({ userId: id }).select('title date time status createdAt').sort({ createdAt: -1 }).limit(8).lean(),
+      Note.find({ userId: id }).select('title createdAt').sort({ createdAt: -1 }).limit(8).lean(),
+      Expense.find({ userId: id }).select('title amount entryType createdAt').sort({ createdAt: -1 }).limit(8).lean()
+    ]);
+
+    const totalWhatsAppFromLogs = dailyLogs.reduce((sum: number, l: any) => sum + (l.whatsappCount || 0), 0);
+    const totalWebFromLogs = dailyLogs.reduce((sum: number, l: any) => sum + (l.webCount || 0), 0);
+
+    const recentMessages = dailyLogs
+      .flatMap((l: any) =>
+        (l.recentMessages || []).map((m: any) => ({
+          text: m.text,
+          at: m.at,
+          dateStr: l.dateStr
+        }))
+      )
+      .sort((a: any, b: any) => new Date(b.at).getTime() - new Date(a.at).getTime())
+      .slice(0, 20);
+
+    const recentActions = [
+      ...recentReminders.map((r: any) => ({
+        kind: 'রিমাইন্ডার',
+        title: r.title,
+        at: r.createdAt
+      })),
+      ...recentNotes.map((n: any) => ({
+        kind: 'নোট',
+        title: n.title,
+        at: n.createdAt
+      })),
+      ...recentExpenses.map((e: any) => ({
+        kind: e.entryType === 'income' ? 'আয়' : 'খরচ',
+        title: `${e.title} (৳${e.amount})`,
+        at: e.createdAt
+      }))
+    ]
+      .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+      .slice(0, 15);
+
+    res.json({
+      success: true,
+      report: {
+        user: {
+          _id: user._id,
+          name: user.name,
+          mobile: user.mobile,
+          whatsapp: user.whatsapp,
+          createdAt: user.createdAt,
+          trialStartDate: user.trialStartDate,
+          trialEndDate: user.trialEndDate,
+          isSubscribed: user.isSubscribed,
+          lastActiveAt: user.lastActiveAt,
+          lastWhatsAppAt: user.lastWhatsAppAt,
+          lastWebActiveAt: user.lastWebActiveAt,
+          accessStatus: access.status,
+          accessMessage: access.message,
+          trialRemainingHours: access.trialRemainingHours,
+          trialRemainingDays: access.trialRemainingDays
+        },
+        counts: {
+          whatsappMessages: Math.max(user.whatsappMessageCount || 0, totalWhatsAppFromLogs),
+          webVisits: totalWebFromLogs,
+          activeDays: dailyLogs.length,
+          reminders: remindersCount,
+          notes: notesCount,
+          expenses: expensesCount,
+          incomes: incomesCount,
+          debts: debtsCount,
+          wishes: wishesCount,
+          documents: docsCount,
+          investments: investmentsCount
+        },
+        dailyLogs: dailyLogs.map((l: any) => ({
+          dateStr: l.dateStr,
+          whatsappCount: l.whatsappCount || 0,
+          webCount: l.webCount || 0,
+          lastWhatsAppAt: l.lastWhatsAppAt,
+          lastWebAt: l.lastWebAt
+        })),
+        recentMessages,
+        recentActions
+      }
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -188,7 +363,8 @@ export const deleteUser = async (req: Request, res: Response) => {
       TodoList.deleteMany({ userId: id }),
       SpecialDate.deleteMany({ userId: id }),
       Contact.deleteMany({ userId: id }),
-      UserDocument.deleteMany({ userId: id })
+      UserDocument.deleteMany({ userId: id }),
+      UserUsageLog.deleteMany({ userId: id })
     ]);
 
     res.json({
