@@ -1657,15 +1657,15 @@ export default function AdminDashboard() {
           {activeTab === 'users' && (
             <div className="animate-in fade-in slide-in-from-right-8 duration-500">
               <div className="bg-white rounded-[20px] sm:rounded-[32px] p-4 sm:p-6 md:p-8 shadow-xl border border-slate-100">
-                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-6 sm:mb-8">
-                  <h2 className="text-xl sm:text-2xl font-bold text-slate-800 flex items-center gap-2">
-                    <Users className="w-6 h-6 sm:w-7 sm:h-7 text-[#0A7756]" /> 
-                    ইউজার ম্যানেজমেন্ট
+                <div className="flex flex-col lg:flex-row lg:justify-between lg:items-center gap-4 mb-6">
+                  <h2 className="text-xl sm:text-2xl font-bold text-slate-800 flex items-center gap-2 whitespace-nowrap shrink-0">
+                    <Users className="w-6 h-6 sm:w-7 sm:h-7 text-[#0A7756] shrink-0" />
+                    <span>ইউজার ম্যানেজমেন্ট</span>
                   </h2>
-                  <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       onClick={() => setShowDemoUserModal(true)}
-                      className="flex items-center justify-center gap-2 px-4 py-2.5 sm:py-3 bg-gradient-to-r from-[#0A7756] to-emerald-600 hover:from-[#086146] hover:to-emerald-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md shadow-emerald-700/20 hover:shadow-lg hover:scale-[1.02] active:scale-[0.98] transition cursor-pointer"
+                      className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-gradient-to-r from-[#0A7756] to-emerald-600 hover:from-[#086146] hover:to-emerald-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md shadow-emerald-700/20 hover:scale-[1.02] active:scale-[0.98] transition cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-4 h-4 stroke-[3]" />
                       <span>নতুন ডেমো ইউজার</span>
@@ -1677,7 +1677,7 @@ export default function AdminDashboard() {
                       <select
                         value={userFilterStatus}
                         onChange={(e) => setUserFilterStatus(e.target.value as any)}
-                        className="w-full sm:w-auto bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-8 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-slate-700 focus:outline-none focus:border-[#0A7756] focus:ring-1 focus:ring-[#0A7756] appearance-none"
+                        className="w-full sm:w-auto bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-7 py-2.5 text-xs sm:text-sm font-bold text-slate-700 focus:outline-none focus:border-[#0A7756] focus:ring-1 focus:ring-[#0A7756] appearance-none"
                       >
                         <option value="ALL">সব ইউজার</option>
                         <option value="TRIAL">ট্রায়াল ইউজার</option>
@@ -1685,16 +1685,16 @@ export default function AdminDashboard() {
                         <option value="UNSUBSCRIBED">ইনঅ্যাক্টিভ ইউজার</option>
                       </select>
                     </div>
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                        <Search className="h-4 w-4 sm:h-5 sm:w-5 text-slate-400" />
+                    <div className="relative flex-1 sm:flex-initial">
+                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
+                        <Search className="h-4 w-4 text-slate-400" />
                       </div>
                       <input
                         type="text"
                         placeholder="নাম বা মোবাইল নম্বর খুঁজুন..."
                         value={userSearchTerm}
                         onChange={(e) => setUserSearchTerm(e.target.value)}
-                        className="bg-slate-50 border border-slate-200 rounded-xl pl-10 sm:pl-11 pr-4 py-2.5 sm:py-3 text-xs sm:text-sm font-medium text-slate-700 focus:outline-none focus:border-[#0A7756] focus:ring-1 focus:ring-[#0A7756] transition-all w-full sm:w-64"
+                        className="bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2.5 text-xs sm:text-sm font-medium text-slate-700 focus:outline-none focus:border-[#0A7756] focus:ring-1 focus:ring-[#0A7756] transition-all w-full sm:w-56"
                       />
                     </div>
                   </div>
@@ -1829,81 +1829,81 @@ export default function AdminDashboard() {
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b-2 border-slate-100 text-xs text-slate-400 font-bold uppercase tracking-wider">
-                        <th className="pb-4 px-4">নাম ও ফোন</th>
-                        <th className="pb-4 px-4">যোগদান ও শেষ ব্যবহার</th>
-                        <th className="pb-4 px-4">ব্যবহারের হিসাব</th>
-                        <th className="pb-4 px-4 text-center">স্ট্যাটাস</th>
-                        <th className="pb-4 px-4 text-right">অ্যাকশন</th>
+                      <tr className="border-b-2 border-slate-100 text-[11px] text-slate-400 font-bold uppercase tracking-wider">
+                        <th className="pb-3.5 px-3 whitespace-nowrap">নাম ও ফোন</th>
+                        <th className="pb-3.5 px-3 whitespace-nowrap">যোগদান ও শেষ ব্যবহার</th>
+                        <th className="pb-3.5 px-3 whitespace-nowrap">ব্যবহারের হিসাব</th>
+                        <th className="pb-3.5 px-3 text-center whitespace-nowrap">স্ট্যাটাস</th>
+                        <th className="pb-3.5 px-3 text-right whitespace-nowrap">অ্যাকশন</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredUsers.map((user) => {
                         const joinDate = new Date(user.createdAt);
-                        const validUntil = new Date(joinDate);
-                        validUntil.setDate(validUntil.getDate() + 365);
-                        
+
                         return (
-                          <tr key={user._id} className="border-b border-slate-50 hover:bg-slate-50/50 transition-colors group">
-                            <td className="py-5 px-4">
-                              <div className="flex items-center gap-4">
-                                <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold text-lg">
-                                  {user.name.charAt(0)}
+                          <tr key={user._id} className="border-b border-slate-100/80 hover:bg-slate-50/70 transition-colors group">
+                            <td className="py-4 px-3">
+                              <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200/70 flex items-center justify-center text-slate-600 font-bold text-sm shrink-0">
+                                  {(user.name && user.name.charAt(0)) || 'U'}
                                 </div>
-                                <div>
-                                  <p className="font-bold text-slate-800">{user.name}</p>
-                                  <p className="text-sm font-medium text-slate-500">{user.mobile}</p>
+                                <div className="min-w-0">
+                                  <p className="font-bold text-slate-800 text-sm truncate max-w-[140px]">{user.name}</p>
+                                  <p className="text-xs font-medium text-slate-500 font-mono">{user.mobile}</p>
                                 </div>
                               </div>
                             </td>
-                            <td className="py-5 px-4 text-sm font-medium text-slate-500">
-                              <p>{joinDate.toLocaleDateString('bn-BD', { year: 'numeric', month: 'short', day: 'numeric' })}</p>
-                              <p className="text-xs text-slate-400 mt-0.5">
-                                শেষ ব্যবহার: {user.lastActiveAt
+                            <td className="py-4 px-3 text-xs font-medium text-slate-600 whitespace-nowrap">
+                              <p className="font-semibold text-slate-700">
+                                {joinDate.toLocaleDateString('bn-BD', { year: 'numeric', month: 'short', day: 'numeric' })}
+                              </p>
+                              <p className="text-[11px] text-slate-400 mt-0.5">
+                                শেষ: {user.lastActiveAt
                                   ? new Date(user.lastActiveAt).toLocaleString('bn-BD', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-                                  : 'এখনো করেনি'}
+                                  : 'ব্যবহার করেনি'}
                               </p>
                             </td>
-                            <td className="py-5 px-4 text-xs font-medium text-slate-600">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold border border-emerald-100">
+                            <td className="py-4 px-3 text-xs font-medium text-slate-600 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold border border-emerald-100 text-[11px]">
                                   💬 {user.usageSummary?.whatsappMessages || 0} WA
                                 </span>
-                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold">
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold text-[11px]">
                                   📅 {user.usageSummary?.activeDays || 0} দিন
                                 </span>
                               </div>
                               <p className="text-[11px] text-slate-400 mt-1">
-                                রিমাইন্ডার: {user.usageSummary?.reminders || 0} • নোট: {user.usageSummary?.notes || 0} • খরচ: {user.usageSummary?.expenses || 0}
+                                রিমাইন্ডার {user.usageSummary?.reminders || 0} • নোট {user.usageSummary?.notes || 0} • খরচ {user.usageSummary?.expenses || 0}
                               </p>
                             </td>
-                            <td className="py-5 px-4 text-center">
+                            <td className="py-4 px-3 text-center whitespace-nowrap">
                               {user.isSubscribed ? (
-                                <span className="inline-flex items-center gap-1.5 bg-green-50 text-green-600 px-3 py-1.5 rounded-full text-xs font-bold border border-green-100 uppercase tracking-wide">
-                                  <CheckCircle className="w-4 h-4" /> অ্যাক্টিভ
+                                <span className="inline-flex items-center gap-1 bg-green-50 text-green-600 px-2.5 py-1 rounded-full text-[11px] font-bold border border-green-100 whitespace-nowrap">
+                                  <CheckCircle className="w-3.5 h-3.5 shrink-0" /> অ্যাক্টিভ
                                 </span>
                               ) : user.isTrialActive ? (
-                                <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-700 px-3 py-1.5 rounded-full text-xs font-bold border border-amber-200 tracking-wide">
-                                  <Clock className="w-4 h-4" /> ট্রায়াল ({user.trialRemainingHours || 0}ঘ)
+                                <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 px-2.5 py-1 rounded-full text-[11px] font-bold border border-amber-200 whitespace-nowrap">
+                                  <Clock className="w-3.5 h-3.5 shrink-0" /> ট্রায়াল ({user.trialRemainingHours || 0}ঘ)
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1.5 bg-red-50 text-red-600 px-3 py-1.5 rounded-full text-xs font-bold border border-red-100 uppercase tracking-wide">
-                                  <XCircle className="w-4 h-4" /> {user.isTrialExpired ? 'মেয়াদ শেষ' : 'ইনঅ্যাক্টিভ'}
+                                <span className="inline-flex items-center gap-1 bg-red-50 text-red-600 px-2.5 py-1 rounded-full text-[11px] font-bold border border-red-100 whitespace-nowrap">
+                                  <XCircle className="w-3.5 h-3.5 shrink-0" /> {user.isTrialExpired ? 'মেয়াদ শেষ' : 'ইনঅ্যাক্টিভ'}
                                 </span>
                               )}
                             </td>
-                            <td className="py-5 px-4 text-right">
-                              <div className="flex items-center justify-end gap-2">
+                            <td className="py-4 px-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <button
                                   onClick={() => handleOpenUserReport(user._id)}
-                                  className="px-3 py-2 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-all shadow-sm flex items-center gap-1 cursor-pointer"
+                                  className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                   title="ব্যবহার ও WhatsApp রিপোর্ট দেখুন"
                                 >
-                                  <BarChart3 className="w-3.5 h-3.5" /> রিপোর্ট
+                                  <BarChart3 className="w-3.5 h-3.5 shrink-0" /> রিপোর্ট
                                 </button>
                                 <button
                                   onClick={() => handleToggleSubscription(user._id, user.isSubscribed)}
-                                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-sm active:scale-95 ${
+                                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-xs active:scale-95 whitespace-nowrap cursor-pointer ${
                                     user.isSubscribed 
                                       ? 'bg-white border border-red-200 text-red-600 hover:bg-red-50' 
                                       : 'bg-[#0A7756] text-white hover:bg-[#086146]'
@@ -1916,18 +1916,18 @@ export default function AdminDashboard() {
                                     href={`https://wa.me/88${user.mobile.replace(/\D/g, '').length > 10 ? user.mobile.replace(/\D/g, '').slice(-10) : user.mobile.replace(/\D/g, '')}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition flex items-center justify-center shadow-sm"
+                                    className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition flex items-center justify-center shrink-0"
                                     title="WhatsApp-এ যোগাযোগ"
                                   >
-                                    <MessageSquare className="w-4 h-4" />
+                                    <MessageSquare className="w-3.5 h-3.5" />
                                   </a>
                                 )}
                                 <button
                                   onClick={() => handleDeleteUser(user._id, user.name, user.mobile)}
-                                  className="p-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 transition flex items-center justify-center shadow-sm"
+                                  className="p-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 transition flex items-center justify-center shrink-0 cursor-pointer"
                                   title="ইউজার সম্পূর্ণ মুছে ফেলুন"
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </td>
